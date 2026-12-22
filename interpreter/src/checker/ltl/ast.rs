@@ -24,7 +24,7 @@ pub enum LtlExpression {
 /// A list of LTL formulas defined in a check block
 #[derive(Debug, Clone)]
 pub struct CheckBlock {
-    pub formulas: Vec<LtlExpression>,
+    pub formulas: Vec<Node<LtlExpression>>,
 }
 
 impl fmt::Display for LtlExpression {

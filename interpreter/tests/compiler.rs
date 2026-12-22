@@ -24,21 +24,21 @@ use althread::{
 // A simple test to verify that the compiler can compile a simple program
 #[test]
 fn test_compiler_expression() {
-    let input = r#"
+    let input = r"
 main {
     let x = 5;
     let y = 10;
     let z = 15;
     let result = x + y + z;
 }
-    "#;
+    ";
 
     let expected = vec![
         Instruction {
             pos: Some(Pos {
                 start: 20,
                 end: 21,
-                file_path: "".to_string(),
+                file_path: String::new(),
             }),
             control: InstructionType::Expression(LocalExpressionNode::Primary(
                 LocalPrimaryExpressionNode::Literal(LocalLiteralNode {
@@ -50,7 +50,7 @@ main {
             pos: Some(Pos {
                 start: 12,
                 end: 15,
-                file_path: "".to_string(),
+                file_path: String::new(),
             }),
             control: InstructionType::Declaration { unstack_len: 1 },
         },
@@ -58,7 +58,7 @@ main {
             pos: Some(Pos {
                 start: 35,
                 end: 37,
-                file_path: "".to_string(),
+                file_path: String::new(),
             }),
             control: InstructionType::Expression(LocalExpressionNode::Primary(
                 LocalPrimaryExpressionNode::Literal(LocalLiteralNode {
@@ -70,7 +70,7 @@ main {
             pos: Some(Pos {
                 start: 27,
                 end: 30,
-                file_path: "".to_string(),
+                file_path: String::new(),
             }),
             control: InstructionType::Declaration { unstack_len: 1 },
         },
@@ -78,7 +78,7 @@ main {
             pos: Some(Pos {
                 start: 51,
                 end: 53,
-                file_path: "".to_string(),
+                file_path: String::new(),
             }),
             control: InstructionType::Expression(LocalExpressionNode::Primary(
                 LocalPrimaryExpressionNode::Literal(LocalLiteralNode {
@@ -90,7 +90,7 @@ main {
             pos: Some(Pos {
                 start: 43,
                 end: 46,
-                file_path: "".to_string(),
+                file_path: String::new(),
             }),
             control: InstructionType::Declaration { unstack_len: 1 },
         },
@@ -98,7 +98,7 @@ main {
             pos: Some(Pos {
                 start: 72,
                 end: 81,
-                file_path: "".to_string(),
+                file_path: String::new(),
             }),
             control: InstructionType::Expression(LocalExpressionNode::Binary(
                 LocalBinaryExpressionNode {
@@ -122,7 +122,7 @@ main {
             pos: Some(Pos {
                 start: 59,
                 end: 62,
-                file_path: "".to_string(),
+                file_path: String::new(),
             }),
             control: InstructionType::Declaration { unstack_len: 1 },
         },
@@ -134,16 +134,16 @@ main {
             pos: Some(Pos {
                 start: 6,
                 end: 84,
-                file_path: "".to_string(),
+                file_path: String::new(),
             }),
             control: InstructionType::EndProgram,
         },
     ];
 
     let mut input_map = HashMap::new();
-    input_map.insert("".to_string(), input.to_string());
+    input_map.insert(String::new(), input.to_string());
 
-    // parse code with pest
+    // parse code
     let ast = althread::parser::parse_ast(input, "").unwrap();
 
     let compiled_project = ast
@@ -162,14 +162,14 @@ main {
 
 #[test]
 fn test_channel_prescan_unknown_process_uses_identifier_span() {
-    let input = r#"
+    let input = r"
 main {
     channel p.out (int)> self.in;
 }
-"#;
+";
 
     let mut input_map = HashMap::new();
-    input_map.insert("".to_string(), input.to_string());
+    input_map.insert(String::new(), input.to_string());
 
     let ast = althread::parser::parse_ast(input, "").unwrap();
     let err = ast
@@ -183,7 +183,7 @@ main {
 
 #[test]
 fn test_shared_method_call_in_expression() {
-    let input = r#"
+    let input = r"
 shared {
     let Global:list(int);
 }
@@ -192,10 +192,10 @@ main {
     Global = [1, 2, 3];
     print(Global.at(0));
 }
-    "#;
+    ";
 
     let mut input_map = HashMap::new();
-    input_map.insert("".to_string(), input.to_string());
+    input_map.insert(String::new(), input.to_string());
     let ast = althread::parser::parse_ast(input, "").unwrap();
     let compiled_project = ast
         .compile(std::path::Path::new(""), StandardFileSystem, &mut input_map)
@@ -210,8 +210,8 @@ main {
         if next_states.is_empty() {
             break;
         }
-        let (_, _, _, step_actions, next_vm) = next_states.into_iter().next().unwrap();
-        actions.extend(step_actions);
+        let (step, next_vm) = next_states.into_iter().next().unwrap();
+        actions.extend(step.actions);
         vm = next_vm;
     }
 
@@ -225,7 +225,7 @@ main {
     )));
     assert_eq!(
         vm.globals.get("Global"),
-        Some(&Literal::List(
+        Some(&Literal::list(
             DataType::Integer,
             vec![Literal::Int(1), Literal::Int(2), Literal::Int(3)]
         ))
@@ -234,16 +234,16 @@ main {
 
 #[test]
 fn test_shared_list_literal_initialization() {
-    let input = r#"
+    let input = r"
 shared {
     let Tab = [1, 2];
 }
 main {
 }
-    "#;
+    ";
 
     let mut input_map = HashMap::new();
-    input_map.insert("".to_string(), input.to_string());
+    input_map.insert(String::new(), input.to_string());
     let ast = althread::parser::parse_ast(input, "").unwrap();
     let compiled_project = ast
         .compile(std::path::Path::new(""), StandardFileSystem, &mut input_map)
@@ -251,7 +251,7 @@ main {
 
     assert_eq!(
         compiled_project.global_memory.get("Tab"),
-        Some(&Literal::List(
+        Some(&Literal::list(
             DataType::Integer,
             vec![Literal::Int(1), Literal::Int(2)]
         ))
@@ -260,21 +260,25 @@ main {
 
 #[test]
 fn test_tuple_destructuring_emits_explicit_destructure_instruction() {
-    let input = r#"
+    let input = r"
 main {
     let (a, b) : tuple(int, int) = (1, 2);
 }
-    "#;
+    ";
 
     let mut input_map = HashMap::new();
-    input_map.insert("".to_string(), input.to_string());
+    input_map.insert(String::new(), input.to_string());
 
     let ast = althread::parser::parse_ast(input, "").unwrap();
     let compiled_project = ast
         .compile(std::path::Path::new(""), StandardFileSystem, &mut input_map)
         .unwrap();
 
-    let instructions = &compiled_project.programs_code.get("main").unwrap().instructions;
+    let instructions = &compiled_project
+        .programs_code
+        .get("main")
+        .unwrap()
+        .instructions;
     assert!(instructions.iter().any(|inst| matches!(
         inst.control,
         InstructionType::DestructureTuple { tuple_offset: 0 }
@@ -283,7 +287,7 @@ main {
 
 #[test]
 fn test_direct_method_call_argument_validation() {
-    let input = r#"
+    let input = r"
 shared {
     let Global:list(int) = [1, 2];
 }
@@ -291,10 +295,10 @@ shared {
 main {
     print(Global.at());
 }
-    "#;
+    ";
 
     let mut input_map = HashMap::new();
-    input_map.insert("".to_string(), input.to_string());
+    input_map.insert(String::new(), input.to_string());
     let ast = althread::parser::parse_ast(input, "").unwrap();
     let err = ast
         .compile(std::path::Path::new(""), StandardFileSystem, &mut input_map)
@@ -309,17 +313,17 @@ main {
 
 #[test]
 fn test_shared_empty_typed_list_initialization() {
-    let input = r#"
+    let input = r"
 shared {
     let Tab:list(int) = [];
 }
 
 main {
 }
-    "#;
+    ";
 
     let mut input_map = HashMap::new();
-    input_map.insert("".to_string(), input.to_string());
+    input_map.insert(String::new(), input.to_string());
     let ast = althread::parser::parse_ast(input, "").unwrap();
     let compiled_project = ast
         .compile(std::path::Path::new(""), StandardFileSystem, &mut input_map)
@@ -327,13 +331,13 @@ main {
 
     assert_eq!(
         compiled_project.global_memory.get("Tab"),
-        Some(&Literal::List(DataType::Integer, vec![]))
+        Some(&Literal::list(DataType::Integer, vec![]))
     );
 }
 
 #[test]
 fn test_shared_initializer_can_reference_previous_shared_variable() {
-    let input = r#"
+    let input = r"
 shared {
     let Base = 1;
     let Tab = [Base, Base + 1];
@@ -341,10 +345,10 @@ shared {
 
 main {
 }
-    "#;
+    ";
 
     let mut input_map = HashMap::new();
-    input_map.insert("".to_string(), input.to_string());
+    input_map.insert(String::new(), input.to_string());
     let ast = althread::parser::parse_ast(input, "").unwrap();
     let compiled_project = ast
         .compile(std::path::Path::new(""), StandardFileSystem, &mut input_map)
@@ -356,7 +360,7 @@ main {
     );
     assert_eq!(
         compiled_project.global_memory.get("Tab"),
-        Some(&Literal::List(
+        Some(&Literal::list(
             DataType::Integer,
             vec![Literal::Int(1), Literal::Int(2)]
         ))
@@ -365,7 +369,7 @@ main {
 
 #[test]
 fn test_await_method_call_keeps_right_operand_stack_index() {
-    let input = r#"
+    let input = r"
 shared {
     let T = 1;
     let Flag:list(bool);
@@ -379,10 +383,10 @@ main {
     Flag = [false, false];
     run A();
 }
-    "#;
+    ";
 
     let mut input_map = HashMap::new();
-    input_map.insert("".to_string(), input.to_string());
+    input_map.insert(String::new(), input.to_string());
     let ast = althread::parser::parse_ast(input, "").unwrap();
     let compiled_project = ast
         .compile(std::path::Path::new(""), StandardFileSystem, &mut input_map)
@@ -444,7 +448,7 @@ main {
 
 #[test]
 fn test_mutating_shared_method_call_updates_global_memory() {
-    let input = r#"
+    let input = r"
 shared {
     let Global:list(int);
 }
@@ -453,10 +457,10 @@ main {
     Global = [1, 2, 3];
     Global.push(4);
 }
-    "#;
+    ";
 
     let mut input_map = HashMap::new();
-    input_map.insert("".to_string(), input.to_string());
+    input_map.insert(String::new(), input.to_string());
     let ast = althread::parser::parse_ast(input, "").unwrap();
     let compiled_project = ast
         .compile(std::path::Path::new(""), StandardFileSystem, &mut input_map)
@@ -471,8 +475,8 @@ main {
         if next_states.is_empty() {
             break;
         }
-        let (_, _, _, step_actions, next_vm) = next_states.into_iter().next().unwrap();
-        actions.extend(step_actions);
+        let (step, next_vm) = next_states.into_iter().next().unwrap();
+        actions.extend(step.actions);
         vm = next_vm;
     }
 
@@ -482,7 +486,7 @@ main {
     )));
     assert_eq!(
         vm.globals.get("Global"),
-        Some(&Literal::List(
+        Some(&Literal::list(
             DataType::Integer,
             vec![
                 Literal::Int(1),
@@ -496,7 +500,7 @@ main {
 
 #[test]
 fn test_disjoint_shared_list_writes_do_not_lose_updates() {
-    let input = r#"
+    let input = r"
 shared {
     let Global:list(int);
 }
@@ -514,10 +518,10 @@ main {
     run A();
     run B();
 }
-    "#;
+    ";
 
     let mut input_map = HashMap::new();
-    input_map.insert("".to_string(), input.to_string());
+    input_map.insert(String::new(), input.to_string());
     let ast = althread::parser::parse_ast(input, "").unwrap();
     let compiled_project = ast
         .compile(std::path::Path::new(""), StandardFileSystem, &mut input_map)
@@ -535,7 +539,7 @@ main {
             terminal_states += 1;
             assert_eq!(
                 vm.globals.get("Global"),
-                Some(&Literal::List(
+                Some(&Literal::list(
                     DataType::Integer,
                     vec![Literal::Int(1), Literal::Int(2)]
                 ))
@@ -543,7 +547,7 @@ main {
             continue;
         }
 
-        for (_, _, _, _, next_vm) in next_states {
+        for (_, next_vm) in next_states {
             frontier.push(next_vm);
         }
     }
@@ -553,7 +557,7 @@ main {
 
 #[test]
 fn test_condition_quantifiers_and_if_expr() {
-    let input = r#"
+    let input = r"
 shared {
     let Xs = 1..4;
     let Flag = true;
@@ -565,10 +569,10 @@ always {
 
 main {
 }
-"#;
+";
 
     let mut input_map = HashMap::new();
-    input_map.insert("".to_string(), input.to_string());
+    input_map.insert(String::new(), input.to_string());
     let ast = althread::parser::parse_ast(input, "").unwrap();
 
     let compiled_project = ast
@@ -619,7 +623,7 @@ main {
 
 #[test]
 fn test_always_condition_supports_shared_method_calls() {
-    let input = r#"
+    let input = r"
 shared {
     let Global = 1..3;
 }
@@ -630,10 +634,10 @@ always {
 
 main {
 }
-"#;
+";
 
     let mut input_map = HashMap::new();
-    input_map.insert("".to_string(), input.to_string());
+    input_map.insert(String::new(), input.to_string());
     let ast = althread::parser::parse_ast(input, "").unwrap();
 
     let compiled_project = ast
@@ -645,7 +649,7 @@ main {
     let mut vm = VM::new(&compiled_project);
     vm.start(0);
 
-    assert_eq!(vm.check_invariants().unwrap(), 1);
+    assert!(vm.check_invariants().is_ok());
 }
 
 #[test]
@@ -676,7 +680,7 @@ main {
 "#;
 
     let mut input_map = HashMap::new();
-    input_map.insert("".to_string(), input.to_string());
+    input_map.insert(String::new(), input.to_string());
     let ast = althread::parser::parse_ast(input, "").unwrap();
     let compiled_project = ast
         .compile(std::path::Path::new(""), StandardFileSystem, &mut input_map)
@@ -685,32 +689,32 @@ main {
     let mut vm = VM::new(&compiled_project);
     vm.start(0);
 
-    let (_, _, _, _, after_main) = vm.next().unwrap().into_iter().next().unwrap();
-    let (_, _, _, _, after_b) = after_main
+    let (_, after_main) = vm.next().unwrap().into_iter().next().unwrap();
+    let (_, after_b) = after_main
         .next()
         .unwrap()
         .into_iter()
-        .find(|(name, pid, _, _, _)| name == "B" && *pid == 2)
+        .find(|(step, _)| step.prog_name == "B" && step.prog_id == 2)
         .unwrap();
 
-    let (_, _, _, _, after_b_delivery) = after_b
+    let (_, after_b_delivery) = after_b
         .next()
         .unwrap()
         .into_iter()
-        .find(|(name, _, _, _, _)| name == "__deliver__ chin2#1")
+        .find(|(step, _)| step.prog_name == "__deliver__ chin2#1")
         .unwrap();
 
     let next_states = after_b_delivery.next().unwrap();
     let a_step = next_states
         .iter()
-        .find(|(name, pid, _, _, _)| name == "A" && *pid == 1)
+        .find(|(step, _)| step.prog_name == "A" && step.prog_id == 1)
         .expect("A should be schedulable after a message arrives on chin2");
 
-    assert!(a_step.2.iter().any(|inst| matches!(
+    assert!(a_step.0.instructions.iter().any(|inst| matches!(
         &inst.control,
         InstructionType::ChannelPeek(channel) if channel == "chin2"
     )));
-    assert!(a_step.3.iter().any(|action| matches!(
+    assert!(a_step.0.actions.iter().any(|action| matches!(
         action,
         GlobalAction::Print(msg) if msg == "reçu: hello from B"
     )));
@@ -744,7 +748,7 @@ main {
 "#;
 
     let mut input_map = HashMap::new();
-    input_map.insert("".to_string(), input.to_string());
+    input_map.insert(String::new(), input.to_string());
     let ast = althread::parser::parse_ast(input, "").unwrap();
     let compiled_project = ast
         .compile(std::path::Path::new(""), StandardFileSystem, &mut input_map)
@@ -753,29 +757,29 @@ main {
     let mut vm = VM::new(&compiled_project);
     vm.start(0);
 
-    let (_, _, _, _, after_main) = vm.next().unwrap().into_iter().next().unwrap();
-    let (_, _, _, _, after_b) = after_main
+    let (_, after_main) = vm.next().unwrap().into_iter().next().unwrap();
+    let (_, after_b) = after_main
         .next()
         .unwrap()
         .into_iter()
-        .find(|(name, pid, _, _, _)| name == "B" && *pid == 2)
+        .find(|(step, _)| step.prog_name == "B" && step.prog_id == 2)
         .unwrap();
 
-    let (_, _, _, _, after_b_delivery) = after_b
+    let (_, after_b_delivery) = after_b
         .next()
         .unwrap()
         .into_iter()
-        .find(|(name, _, _, _, _)| name == "__deliver__ chin2#1")
+        .find(|(step, _)| step.prog_name == "__deliver__ chin2#1")
         .unwrap();
 
-    let (_, _, _, actions, _) = after_b_delivery
+    let (step, _) = after_b_delivery
         .next()
         .unwrap()
         .into_iter()
-        .find(|(name, pid, _, _, _)| name == "A" && *pid == 1)
+        .find(|(step, _)| step.prog_name == "A" && step.prog_id == 1)
         .unwrap();
 
-    assert!(actions.iter().any(|action| matches!(
+    assert!(step.actions.iter().any(|action| matches!(
         action,
         GlobalAction::Print(msg) if msg == "reçu: hello from B"
     )));
@@ -798,7 +802,7 @@ main {
 "#;
 
     let mut input_map = HashMap::new();
-    input_map.insert("".to_string(), input.to_string());
+    input_map.insert(String::new(), input.to_string());
     let ast = althread::parser::parse_ast(input, "").unwrap();
     let compiled_project = ast
         .compile(std::path::Path::new(""), StandardFileSystem, &mut input_map)
@@ -814,8 +818,8 @@ main {
             break;
         }
 
-        let (_, _, _, step_actions, next_vm) = next_states.into_iter().next().unwrap();
-        actions.extend(step_actions);
+        let (step, next_vm) = next_states.into_iter().next().unwrap();
+        actions.extend(step.actions);
         vm = next_vm;
     }
 
@@ -832,7 +836,7 @@ main {
 
 #[test]
 fn test_atomic_await_does_not_leak_atomic_state_to_following_statements() {
-    let input = r#"
+    let input = r"
 shared {
     let Done = false;
     let Leader = 0;
@@ -860,10 +864,10 @@ main {
     channel self.out (int)> a.in;
     send out(2);
 }
-"#;
+";
 
     let mut input_map = HashMap::new();
-    input_map.insert("".to_string(), input.to_string());
+    input_map.insert(String::new(), input.to_string());
     let ast = althread::parser::parse_ast(input, "").unwrap();
 
     ast.compile(std::path::Path::new(""), StandardFileSystem, &mut input_map)
@@ -890,7 +894,7 @@ main {
 "#;
 
     let mut input_map = HashMap::new();
-    input_map.insert("".to_string(), input.to_string());
+    input_map.insert(String::new(), input.to_string());
     let ast = althread::parser::parse_ast(input, "").unwrap();
 
     ast.compile(std::path::Path::new(""), StandardFileSystem, &mut input_map)
@@ -913,7 +917,7 @@ main {
 "#;
 
     let mut input_map = HashMap::new();
-    input_map.insert("".to_string(), input.to_string());
+    input_map.insert(String::new(), input.to_string());
 
     let ast = althread::parser::parse_ast(input, "").unwrap();
     let compiled_project = ast
@@ -962,7 +966,7 @@ main {
 "#;
 
     let mut input_map = HashMap::new();
-    input_map.insert("".to_string(), input.to_string());
+    input_map.insert(String::new(), input.to_string());
 
     let ast = althread::parser::parse_ast(input, "").unwrap();
     let compiled_project = ast
@@ -979,8 +983,8 @@ main {
             break;
         }
 
-        let (_, _, _, step_actions, next_vm) = next_states.into_iter().next().unwrap();
-        actions.extend(step_actions);
+        let (step, next_vm) = next_states.into_iter().next().unwrap();
+        actions.extend(step.actions);
         vm = next_vm;
     }
 
@@ -997,14 +1001,14 @@ main {
 
 #[test]
 fn test_undefined_statement_call_uses_callee_span() {
-    let input = r#"
+    let input = r"
 main {
     foo.bar();
 }
-"#;
+";
 
     let mut input_map = HashMap::new();
-    input_map.insert("".to_string(), input.to_string());
+    input_map.insert(String::new(), input.to_string());
     let ast = althread::parser::parse_ast(input, "").unwrap();
 
     let err = ast
@@ -1020,14 +1024,14 @@ main {
 
 #[test]
 fn test_undefined_run_program_uses_program_name_span() {
-    let input = r#"
+    let input = r"
 main {
     let p = run MissingProg(1);
 }
-"#;
+";
 
     let mut input_map = HashMap::new();
-    input_map.insert("".to_string(), input.to_string());
+    input_map.insert(String::new(), input.to_string());
     let ast = althread::parser::parse_ast(input, "").unwrap();
 
     let err = ast
@@ -1061,7 +1065,7 @@ main {
             pos: Some(Pos {
                 start: 20,
                 end: 21,
-                file_path: "".to_string(),
+                file_path: String::new(),
             }),
             control: InstructionType::Expression(LocalExpressionNode::Primary(
                 LocalPrimaryExpressionNode::Literal(LocalLiteralNode {
@@ -1073,7 +1077,7 @@ main {
             pos: Some(Pos {
                 start: 12,
                 end: 15,
-                file_path: "".to_string(),
+                file_path: String::new(),
             }),
             control: InstructionType::Declaration { unstack_len: 1 },
         },
@@ -1081,7 +1085,7 @@ main {
             pos: Some(Pos {
                 start: 33,
                 end: 38,
-                file_path: "".to_string(),
+                file_path: String::new(),
             }),
             control: InstructionType::Expression(LocalExpressionNode::Binary(
                 LocalBinaryExpressionNode {
@@ -1101,7 +1105,7 @@ main {
             pos: Some(Pos {
                 start: 33,
                 end: 38,
-                file_path: "".to_string(),
+                file_path: String::new(),
             }),
             control: InstructionType::JumpIf {
                 jump_false: 8,
@@ -1112,7 +1116,7 @@ main {
             pos: Some(Pos {
                 start: 53,
                 end: 58,
-                file_path: "".to_string(),
+                file_path: String::new(),
             }),
             control: InstructionType::Expression(LocalExpressionNode::Binary(
                 LocalBinaryExpressionNode {
@@ -1132,7 +1136,7 @@ main {
             pos: Some(Pos {
                 start: 49,
                 end: 50,
-                file_path: "".to_string(),
+                file_path: String::new(),
             }),
             control: InstructionType::LocalAssignment {
                 index: 0,
@@ -1144,7 +1148,7 @@ main {
             pos: Some(Pos {
                 start: 71,
                 end: 77,
-                file_path: "".to_string(),
+                file_path: String::new(),
             }),
             control: InstructionType::Expression(LocalExpressionNode::Binary(
                 LocalBinaryExpressionNode {
@@ -1164,7 +1168,7 @@ main {
             pos: Some(Pos {
                 start: 71,
                 end: 77,
-                file_path: "".to_string(),
+                file_path: String::new(),
             }),
             control: InstructionType::JumpIf {
                 jump_false: 3,
@@ -1183,7 +1187,7 @@ main {
             pos: Some(Pos {
                 start: 78,
                 end: 108,
-                file_path: "".to_string(),
+                file_path: String::new(),
             }),
             control: InstructionType::Empty,
         },
@@ -1191,7 +1195,7 @@ main {
             pos: Some(Pos {
                 start: 27,
                 end: 114,
-                file_path: "".to_string(),
+                file_path: String::new(),
             }),
             control: InstructionType::Jump(-8),
         },
@@ -1199,7 +1203,7 @@ main {
             pos: Some(Pos {
                 start: 124,
                 end: 132,
-                file_path: "".to_string(),
+                file_path: String::new(),
             }),
             control: InstructionType::Expression(LocalExpressionNode::Tuple(
                 LocalTupleExpressionNode {
@@ -1215,7 +1219,7 @@ main {
             pos: Some(Pos {
                 start: 119,
                 end: 132,
-                file_path: "".to_string(),
+                file_path: String::new(),
             }),
             control: InstructionType::FnCall {
                 name: "print".to_string(),
@@ -1227,7 +1231,7 @@ main {
             pos: Some(Pos {
                 start: 119,
                 end: 132,
-                file_path: "".to_string(),
+                file_path: String::new(),
             }),
             control: InstructionType::Unstack { unstack_len: 1 },
         },
@@ -1239,16 +1243,16 @@ main {
             pos: Some(Pos {
                 start: 6,
                 end: 135,
-                file_path: "".to_string(),
+                file_path: String::new(),
             }),
             control: InstructionType::EndProgram,
         },
     ];
 
     let mut input_map = HashMap::new();
-    input_map.insert("".to_string(), input.to_string());
+    input_map.insert(String::new(), input.to_string());
 
-    // parse code with pest
+    // parse code
     let ast = althread::parser::parse_ast(input, "").unwrap();
 
     let compiled_project = ast
@@ -1267,7 +1271,7 @@ main {
 
 #[test]
 fn test_int_declaration() {
-    let input = r#"
+    let input = r"
 main {
     let a = 5;
     let b = 0X2a;
@@ -1275,14 +1279,14 @@ main {
     let d = 0b1010;
     let e = 0B1010;
 }
-    "#;
+    ";
 
     let expected = vec![
         Instruction {
             pos: Some(Pos {
                 start: 20,
                 end: 21,
-                file_path: "".to_string(),
+                file_path: String::new(),
             }),
             control: InstructionType::Expression(LocalExpressionNode::Primary(
                 LocalPrimaryExpressionNode::Literal(LocalLiteralNode {
@@ -1294,7 +1298,7 @@ main {
             pos: Some(Pos {
                 start: 12,
                 end: 15,
-                file_path: "".to_string(),
+                file_path: String::new(),
             }),
             control: InstructionType::Declaration { unstack_len: 1 },
         },
@@ -1302,7 +1306,7 @@ main {
             pos: Some(Pos {
                 start: 35,
                 end: 39,
-                file_path: "".to_string(),
+                file_path: String::new(),
             }),
             control: InstructionType::Expression(LocalExpressionNode::Primary(
                 LocalPrimaryExpressionNode::Literal(LocalLiteralNode {
@@ -1314,7 +1318,7 @@ main {
             pos: Some(Pos {
                 start: 27,
                 end: 30,
-                file_path: "".to_string(),
+                file_path: String::new(),
             }),
             control: InstructionType::Declaration { unstack_len: 1 },
         },
@@ -1322,7 +1326,7 @@ main {
             pos: Some(Pos {
                 start: 53,
                 end: 57,
-                file_path: "".to_string(),
+                file_path: String::new(),
             }),
             control: InstructionType::Expression(LocalExpressionNode::Primary(
                 LocalPrimaryExpressionNode::Literal(LocalLiteralNode {
@@ -1334,7 +1338,7 @@ main {
             pos: Some(Pos {
                 start: 45,
                 end: 48,
-                file_path: "".to_string(),
+                file_path: String::new(),
             }),
             control: InstructionType::Declaration { unstack_len: 1 },
         },
@@ -1342,7 +1346,7 @@ main {
             pos: Some(Pos {
                 start: 71,
                 end: 77,
-                file_path: "".to_string(),
+                file_path: String::new(),
             }),
             control: InstructionType::Expression(LocalExpressionNode::Primary(
                 LocalPrimaryExpressionNode::Literal(LocalLiteralNode {
@@ -1354,7 +1358,7 @@ main {
             pos: Some(Pos {
                 start: 63,
                 end: 66,
-                file_path: "".to_string(),
+                file_path: String::new(),
             }),
             control: InstructionType::Declaration { unstack_len: 1 },
         },
@@ -1362,7 +1366,7 @@ main {
             pos: Some(Pos {
                 start: 91,
                 end: 97,
-                file_path: "".to_string(),
+                file_path: String::new(),
             }),
             control: InstructionType::Expression(LocalExpressionNode::Primary(
                 LocalPrimaryExpressionNode::Literal(LocalLiteralNode {
@@ -1374,7 +1378,7 @@ main {
             pos: Some(Pos {
                 start: 83,
                 end: 86,
-                file_path: "".to_string(),
+                file_path: String::new(),
             }),
             control: InstructionType::Declaration { unstack_len: 1 },
         },
@@ -1386,16 +1390,16 @@ main {
             pos: Some(Pos {
                 start: 6,
                 end: 100,
-                file_path: "".to_string(),
+                file_path: String::new(),
             }),
             control: InstructionType::EndProgram,
         },
     ];
 
     let mut input_map = HashMap::new();
-    input_map.insert("".to_string(), input.to_string());
+    input_map.insert(String::new(), input.to_string());
 
-    // parse code with pest
+    // parse code
     let ast = althread::parser::parse_ast(input, "").unwrap();
 
     let compiled_project = ast
@@ -1414,18 +1418,18 @@ main {
 
 #[test]
 fn test_shift_operators() {
-    let input = r#"
+    let input = r"
 main {
     let a = 5 << 2;
     let b = 20 >> 1;
 }
-    "#;
+    ";
     let expected = vec![
         Instruction {
             pos: Some(Pos {
                 start: 20,
                 end: 26,
-                file_path: "".to_string(),
+                file_path: String::new(),
             }),
             control: InstructionType::Expression(LocalExpressionNode::Binary(
                 LocalBinaryExpressionNode {
@@ -1447,7 +1451,7 @@ main {
             pos: Some(Pos {
                 start: 12,
                 end: 15,
-                file_path: "".to_string(),
+                file_path: String::new(),
             }),
             control: InstructionType::Declaration { unstack_len: 1 },
         },
@@ -1455,7 +1459,7 @@ main {
             pos: Some(Pos {
                 start: 40,
                 end: 47,
-                file_path: "".to_string(),
+                file_path: String::new(),
             }),
             control: InstructionType::Expression(LocalExpressionNode::Binary(
                 LocalBinaryExpressionNode {
@@ -1477,7 +1481,7 @@ main {
             pos: Some(Pos {
                 start: 32,
                 end: 35,
-                file_path: "".to_string(),
+                file_path: String::new(),
             }),
             control: InstructionType::Declaration { unstack_len: 1 },
         },
@@ -1489,16 +1493,16 @@ main {
             pos: Some(Pos {
                 start: 6,
                 end: 50,
-                file_path: "".to_string(),
+                file_path: String::new(),
             }),
             control: InstructionType::EndProgram,
         },
     ];
 
     let mut input_map = HashMap::new();
-    input_map.insert("".to_string(), input.to_string());
+    input_map.insert(String::new(), input.to_string());
 
-    // parse code with pest
+    // parse code
     let ast = althread::parser::parse_ast(input, "").unwrap();
 
     let compiled_project = ast
@@ -1517,19 +1521,19 @@ main {
 
 #[test]
 fn test_bitwise_operators() {
-    let input = r#"
+    let input = r"
 main {
     let a = 5 & 3;
     let b = 5 | 2;
     let c = 5 & 3 | 2;
 }
-    "#;
+    ";
     let expected = vec![
         Instruction {
             pos: Some(Pos {
                 start: 20,
                 end: 25,
-                file_path: "".to_string(),
+                file_path: String::new(),
             }),
             control: InstructionType::Expression(LocalExpressionNode::Binary(
                 LocalBinaryExpressionNode {
@@ -1551,7 +1555,7 @@ main {
             pos: Some(Pos {
                 start: 12,
                 end: 15,
-                file_path: "".to_string(),
+                file_path: String::new(),
             }),
             control: InstructionType::Declaration { unstack_len: 1 },
         },
@@ -1559,7 +1563,7 @@ main {
             pos: Some(Pos {
                 start: 39,
                 end: 44,
-                file_path: "".to_string(),
+                file_path: String::new(),
             }),
             control: InstructionType::Expression(LocalExpressionNode::Binary(
                 LocalBinaryExpressionNode {
@@ -1581,7 +1585,7 @@ main {
             pos: Some(Pos {
                 start: 31,
                 end: 34,
-                file_path: "".to_string(),
+                file_path: String::new(),
             }),
             control: InstructionType::Declaration { unstack_len: 1 },
         },
@@ -1589,7 +1593,7 @@ main {
             pos: Some(Pos {
                 start: 58,
                 end: 67,
-                file_path: "".to_string(),
+                file_path: String::new(),
             }),
             control: InstructionType::Expression(LocalExpressionNode::Binary(
                 LocalBinaryExpressionNode {
@@ -1619,7 +1623,7 @@ main {
             pos: Some(Pos {
                 start: 50,
                 end: 53,
-                file_path: "".to_string(),
+                file_path: String::new(),
             }),
             control: InstructionType::Declaration { unstack_len: 1 },
         },
@@ -1631,16 +1635,16 @@ main {
             pos: Some(Pos {
                 start: 6,
                 end: 70,
-                file_path: "".to_string(),
+                file_path: String::new(),
             }),
             control: InstructionType::EndProgram,
         },
     ];
 
     let mut input_map = HashMap::new();
-    input_map.insert("".to_string(), input.to_string());
+    input_map.insert(String::new(), input.to_string());
 
-    // parse code with pest
+    // parse code
     let ast = althread::parser::parse_ast(input, "").unwrap();
 
     let compiled_project = ast

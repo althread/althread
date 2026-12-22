@@ -1,7 +1,7 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, rc::Rc};
 
 use crate::{
-    ast::{token::datatype::DataType, token::literal::Literal},
+    ast::token::literal::Literal,
     checker::ltl::compiled::CompiledLtlExpression,
     error::{AlthreadError, AlthreadResult, ErrorType},
     vm::{Memory, VM},
@@ -69,7 +69,7 @@ pub fn evaluate_ltl_predicate(
 
             // Extract list elements
             let elements = match list_value {
-                Literal::List(_, elems) => elems,
+                Literal::List(_, elems) => Rc::unwrap_or_clone(elems),
                 _ => {
                     return Err(AlthreadError::new(
                         ErrorType::ExpressionError,
@@ -116,7 +116,7 @@ pub fn evaluate_ltl_predicate(
 
             // Extract list elements
             let elements = match list_value {
-                Literal::List(_, elems) => elems,
+                Literal::List(_, elems) => Rc::unwrap_or_clone(elems),
                 _ => {
                     return Err(AlthreadError::new(
                         ErrorType::ExpressionError,
@@ -219,16 +219,7 @@ fn prepare_memory(
         if let Some(value) = variable_bindings.get(var_name) {
             memory.push(value.clone());
         } else if let Some(proc_name) = var_name.strip_prefix("$.procs.") {
-            let values = vm
-                .running_programs
-                .iter()
-                .filter(|p| p.name == proc_name)
-                .map(|p| Literal::Process(p.name.clone(), p.id))
-                .collect::<Vec<_>>();
-            memory.push(Literal::List(
-                DataType::Process(proc_name.to_string()),
-                values,
-            ));
+            memory.push(vm.processes_named(proc_name));
         } else if let Some(value) = vm.globals.get(var_name) {
             // Otherwise get it from global memory
             memory.push(value.clone());

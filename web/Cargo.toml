@@ -8,14 +8,17 @@ crate-type = ["cdylib"]
 
 [dependencies]
 wasm-bindgen = { workspace = true }
+js-sys = { workspace = true }
 althread = { workspace = true }
 serde = { workspace = true }
 serde-wasm-bindgen = { workspace = true }
-serde_json = { workspace = true }
 tsify = { workspace = true }
 fastrand = { workspace = true }
-web-sys = { workspace = true, features = ["console"] }
+self_cell = { workspace = true }
 console_error_panic_hook = { workspace = true }
+
+[lints]
+workspace = true
 
 # The function-name section is ~75% of the module size: strip it in web builds.
 [package.metadata.wasm-pack.profile.release]

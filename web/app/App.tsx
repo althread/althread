@@ -10,14 +10,20 @@ import createEditor from "@components/editor/Editor";
 import { EmptyEditor } from "@components/editor/EmptyEditor";
 import type { FileSystemEntry } from "@components/fileexplorer/FileExplorer";
 import FileTabs from "@components/fileexplorer/FileTabs";
-import ResultsPanel from "@components/results/ResultsPanel";
-import Sidebar, { type SidebarView } from "@components/sidebar/Sidebar";
+import CheckOptionsMenu from "@components/results/CheckOptionsMenu";
+import ResultsPanel, {
+	type ResultsLayout,
+} from "@components/results/ResultsPanel";
+import Sidebar, {
+	SidebarTabs,
+	type SidebarView,
+} from "@components/sidebar/Sidebar";
 import Resizable from "@corvu/resizable";
+import { INTRO_PROGRAM } from "@examples/intro";
 import { createEditorManager } from "@hooks/useEditorManager";
 import {
 	createExecutionController,
 	type ExecutionAction,
-	type ExecutionContext,
 } from "@hooks/useExecution";
 import { createFileOperationsHandlers } from "@hooks/useFileOperations";
 import {
@@ -28,33 +34,50 @@ import {
 import { isMac, modKey } from "@utils/platform";
 import {
 	clearSharedEditorFileFromUrl,
+	createShareUrl,
 	loadSharedEditorFileFromUrl,
 } from "@utils/share";
 import {
+	contentVersion,
 	type EditorTheme,
+	isFirstVisit,
 	loadEditorTheme,
 	loadFileContent,
 	loadFileSystem,
+	loadSetting,
+	STORAGE_KEYS,
 	saveEditorTheme,
 	saveFileContent,
 	saveFileSystem,
+	saveSetting,
 } from "@utils/storage";
-import type { JSX } from "solid-js";
+import { workerClient } from "@utils/workerClient";
 import {
+	batch,
 	createEffect,
+	createMemo,
 	createSignal,
 	on,
 	onCleanup,
 	onMount,
 	Show,
+	untrack,
 } from "solid-js";
 import "@components/fileexplorer/FileExplorer.css";
-import init, { initialize } from "../pkg/althread_web";
+import type { SourceLine } from "./types/vm-state";
 import "./theme-overrides.css";
+import type { Program } from "./workers/protocol";
 
-init().then(() => {
-	initialize(); // Install the panic hook
-});
+// The first execution does not wait for the WASM module.
+workerClient.start();
+
+const RUN_SHORTCUT = `${modKey}+Enter`;
+const CHECK_SHORTCUT = `${modKey}+Shift+Enter`;
+/** How long a notice stays visible, in milliseconds. */
+const NOTICE_DURATION = 6000;
+
+/** The files of the dependencies are managed by the package manager. */
+const isReadOnly = (path: string) => path.startsWith("deps/");
 
 /** Returns `name.ext`, or `name-2.ext`, `name-3.ext`… if the name is already taken at the root. */
 const uniqueFileName = (fileSystem: FileSystemEntry[], fileName: string) => {
@@ -96,15 +119,13 @@ const CLOSED_FILE_DIALOG: FileDialogState = {
 
 export default function App() {
 	const sharedEditorFile = loadSharedEditorFileFromUrl();
+	const firstVisit = isFirstVisit();
 
 	const [mockFileSystem, setMockFileSystem] = createSignal<FileSystemEntry[]>(
 		loadFileSystem(),
 	);
 	const [selectedFiles, setSelectedFiles] = createSignal<string[]>([]);
 	const [creationError, setCreationError] = createSignal<string | null>(null);
-	const [didAutoOpenDefault, setDidAutoOpenDefault] = createSignal(
-		Boolean(sharedEditorFile),
-	);
 	const [theme, setTheme] = createSignal<EditorTheme>(loadEditorTheme());
 
 	// Global file creation state - shared between FileExplorer and EmptyEditor
@@ -115,53 +136,44 @@ export default function App() {
 
 	// ---- Sidebar ---------------------------------------------------------------
 
-	const [sidebarView, setSidebarView] = createSignal<SidebarView>("help");
+	const [sidebarView, setSidebarView] = createSignal<SidebarView>(
+		firstVisit ? "help" : "explorer",
+	);
 	const [sidebarCollapsed, setSidebarCollapsed] = createSignal(false);
-
-	// corvu resizable size accessors — set by the Resizable `as` wrapper below
-	let getResizableSizes: (() => number[]) | null = null;
-	let setResizableSizes: ((sizes: number[]) => void) | null = null;
-	const [sidebarPrevSize, setSidebarPrevSize] = createSignal(0.2);
-	/** Width of the icon strip shown when the sidebar is collapsed (see `.sidebar-collapsed`). */
-	const COLLAPSED_STRIP_WIDTH = 48;
-
-	const toggleSidebarCollapse = () => {
-		const next = !sidebarCollapsed();
-		const setSizes = setResizableSizes;
-		const rightPanelEl = document.querySelector<HTMLElement>(".right-panel");
-		const containerEl = document.getElementById("content");
-
-		if (getResizableSizes && setSizes && rightPanelEl && containerEl) {
-			const containerW = containerEl.getBoundingClientRect().width;
-			const rightW = rightPanelEl.getBoundingClientRect().width;
-
-			// Keep the right panel at its current pixel width while the container
-			// grows/shrinks by the width of the collapsed icon strip.
-			if (next) {
-				const targetW = containerW - COLLAPSED_STRIP_WIDTH;
-				const sidebarW =
-					document
-						.querySelector<HTMLElement>(
-							"#content > [data-corvu-resizable-panel]:first-child",
-						)
-						?.getBoundingClientRect().width || containerW * 0.2;
-				setSidebarPrevSize(sidebarW);
-				const right = rightW / targetW;
-				setSizes([0, 1 - right, right]);
-			} else {
-				const targetW = containerW + COLLAPSED_STRIP_WIDTH;
-				const left = sidebarPrevSize() / targetW;
-				const right = rightW / targetW;
-				setSizes([left, 1 - left - right, right]);
-			}
-		}
-
-		setSidebarCollapsed(next);
+	let sidebarSize = 0.2;
+	let layout!: ReturnType<typeof Resizable.useContext>;
+	/** Gives access to the sizes of the panels. */
+	const LayoutAccess = () => {
+		layout = Resizable.useContext();
+		return null;
 	};
 
+	const collapseSidebar = () => {
+		sidebarSize = layout.sizes()[0];
+		layout.setSizes([0, 1]);
+		setSidebarCollapsed(true);
+	};
 	const showSidebarView = (view: SidebarView) => {
-		if (sidebarCollapsed()) toggleSidebarCollapse();
 		setSidebarView(view);
+		if (!sidebarCollapsed()) return;
+		layout.setSizes([sidebarSize, 1 - sidebarSize]);
+		setSidebarCollapsed(false);
+	};
+
+	const selectSidebarTab = (view: SidebarView) => {
+		if (!sidebarCollapsed() && sidebarView() === view) collapseSidebar();
+		else showSidebarView(view);
+	};
+
+	const [resultsLayout, setResultsLayout] = createSignal<ResultsLayout>(
+		loadSetting<{ position: ResultsLayout }>(STORAGE_KEYS.RESULTS_LAYOUT, {
+			position: "right",
+		}).position,
+	);
+	const toggleResultsLayout = () => {
+		const position = resultsLayout() === "right" ? "bottom" : "right";
+		setResultsLayout(position);
+		saveSetting(STORAGE_KEYS.RESULTS_LAYOUT, { position });
 	};
 
 	// ---- Editor ------------------------------------------------------------------
@@ -169,145 +181,182 @@ export default function App() {
 	const pathOf = (entry: FileSystemEntry) =>
 		getPathFromId(mockFileSystem(), entry.id) || entry.name;
 
+	const editorManager = createEditorManager(mockFileSystem);
+	const { activeFile, openFiles } = editorManager;
+
 	const editor = createEditor({
+		theme: theme(),
+		load: ({ path }) => loadFileContent(path),
+		save: ({ path }, content) => saveFileContent(path, content),
 		getWorkspace: () => buildVirtualFileSystem(mockFileSystem()),
 		onWorkspaceChange: (files) => {
 			for (const [path, content] of Object.entries(files))
 				saveFileContent(path, content);
 		},
-		onNavigate: (path, position) => {
-			if (!findFileByPath(mockFileSystem(), path)) return;
-			editorManager.handleFileSelect(path, mockFileSystem());
-			const view = editor.safeEditorView();
-			if (!view) return;
-			const line = view.state.doc.line(
-				Math.min(position.line + 1, view.state.doc.lines),
-			);
-			const anchor = Math.min(line.from + position.character, line.to);
-			view.dispatch({ selection: { anchor }, scrollIntoView: true });
-			view.focus();
-		},
-		defaultValue: "// Welcome to Althread\n",
-		filePath: "untitled.alt",
-		theme: theme(),
-		onValueChange: (value) => {
-			const active = editorManager.activeFile();
-			if (active) saveFileContent(pathOf(active), value);
-		},
+		onNavigate: (path, { line, character }) =>
+			openAt(path, line + 1, character + 1),
 	});
 
-	const editorManager = createEditorManager(editor);
+	// Display the active file, and forget the undo history of the closed ones.
+	createEffect(() => {
+		const file = activeFile();
+		if (file) {
+			const path = pathOf(file);
+			editor.open({ id: file.id, path, readOnly: isReadOnly(path) });
+		} else {
+			editor.open(null);
+		}
+		editor.retain(new Set(openFiles().map(({ id }) => id)));
+	});
+
+	// A file can change elsewhere: a symbol is renamed, an example is loaded…
+	createEffect(on(contentVersion, () => editor.refresh(), { defer: true }));
+
+	/** Open a file, at a line if there is one. */
+	const openAt = (path: string, line?: number, column?: number) => {
+		if (!editorManager.openPath(path)) {
+			showNotice(`${path} was not found: it was moved or deleted.`);
+			return;
+		}
+		if (line) editor.goTo(line, column);
+	};
 
 	const fileOperations = createFileOperationsHandlers(
 		mockFileSystem,
 		setMockFileSystem,
 		setCreationError,
-		editorManager.openFiles,
-		editorManager.setOpenFiles,
-		editorManager.activeFile,
-		editorManager.setActiveFile,
+		editorManager.openFile,
 		selectedFiles,
 		setSelectedFiles,
-		editor,
-		loadFileContent,
 	);
 
-	const openNewFile = (fileName: string, content: string) => {
-		editorManager.createNewFileWithContent(
+	const openNewFile = (fileName: string, content: string) =>
+		fileOperations.handleNewFile(
 			uniqueFileName(mockFileSystem(), fileName),
+			"",
 			content,
-			fileOperations,
-			mockFileSystem,
+		);
+
+	const isAltFile = () => activeFile()?.name.endsWith(".alt") ?? false;
+
+	// ---- Notices ---------------------------------------------------------------
+
+	const [notice, setNotice] = createSignal<string | null>(null);
+	let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+	const showNotice = (text: string) => {
+		clearTimeout(noticeTimer);
+		setNotice(text);
+		noticeTimer = setTimeout(() => setNotice(null), NOTICE_DURATION);
+	};
+	onCleanup(() => clearTimeout(noticeTimer));
+
+	/** Copy a link that opens a copy of the active file. */
+	const shareFile = async () => {
+		const file = activeFile();
+		if (!file) return;
+		const content = loadFileContent(pathOf(file));
+		const url = createShareUrl({ fileName: file.name, content });
+		try {
+			await navigator.clipboard.writeText(url);
+		} catch {
+			// The browser refused the access to the clipboard.
+			window.prompt("Copy this link:", url);
+			return;
+		}
+		showNotice(
+			/^\s*import\s*[{[]/m.test(content)
+				? `Link copied. It contains ${file.name}, but not the files that it imports.`
+				: `Link copied. It opens a copy of ${file.name}.`,
 		);
 	};
 
-	const isAltFile = () =>
-		editorManager.activeFile()?.name.endsWith(".alt") ?? false;
-
 	// ---- Execution -------------------------------------------------------------
 
-	const executionContext = (): ExecutionContext | null => {
-		const active = editorManager.activeFile();
-		const view = editor.safeEditorView();
-		if (!active || !isAltFile() || !view) return null;
-		const fs = mockFileSystem();
+	const getProgram = (): Program | null => {
+		const file = activeFile();
+		if (!file || !isAltFile()) return null;
+		const filePath = pathOf(file);
 		return {
-			source: view.state.doc.toString(),
-			filePath: getPathFromId(fs, active.id, "") || active.name,
-			virtualFS: buildVirtualFileSystem(fs),
+			source: loadFileContent(filePath),
+			filePath,
+			files: buildVirtualFileSystem(mockFileSystem()),
 		};
 	};
 
-	const exec = createExecutionController({ getContext: executionContext });
+	const exec = createExecutionController({ getProgram });
 
-	/** Lines temporarily highlighted while hovering an interactive choice. */
-	const [previewLines, setPreviewLines] = createSignal<number[] | null>(null);
-	/** Lines of the transition (graph edge) the user clicked last. */
-	const [edgeLines, setEdgeLines] = createSignal<number[] | null>(null);
+	const execute = (action: ExecutionAction) => {
+		if (action === "run") exec.run();
+		else if (action === "check") exec.check();
+		else exec.startSteps();
+	};
 
-	// An edge highlight only lasts until another state is picked or the results change.
+	/** The lines of the choice that the user points at. */
+	const [previewLines, setPreviewLines] = createSignal<SourceLine[] | null>(
+		null,
+	);
+	/** The lines of the transition that the user clicked in the graph. */
+	const [edgeLines, setEdgeLines] = createSignal<SourceLine[] | null>(null);
+
 	createEffect(
 		on(
-			[exec.selectedVM, exec.traceGraph, exec.checkGraph],
-			() => setEdgeLines(null),
+			[exec.inspected, exec.stepStatus],
+			() =>
+				batch(() => {
+					setPreviewLines(null);
+					setEdgeLines(null);
+				}),
 			{ defer: true },
 		),
 	);
 
-	// Highlight in the editor the lines of the selected state (or hovered choice).
-	createEffect(() => {
-		const preview = previewLines();
-		if (preview && preview.length > 0) {
-			editor.highlightLines?.(preview);
-			return;
-		}
-		const edge = edgeLines();
-		if (edge && edge.length > 0) {
-			editor.highlightLines?.(edge);
-			return;
-		}
-
-		const selection = exec.selectedVM();
-		const specs = (selection?.vm?.locals ?? [])
-			.map((p: any) => ({ line: p.line, label: `${p.name}#${p.pid}` }))
-			.filter((s: any) => typeof s.line === "number" && s.line > 0);
-		if (specs.length > 0) {
-			editor.highlightLines?.(specs);
-			return;
-		}
-		if (selection?.stepIndex !== undefined && selection.stepIndex > 0) {
-			const lines = exec.stepLines()[selection.stepIndex - 1];
-			if (lines?.length) {
-				editor.highlightLines?.(lines);
-				return;
-			}
-		}
-		editor.clearHighlights?.();
+	/** The file in which the lines of the result can be highlighted. */
+	const highlightedFile = createMemo(() => {
+		const file = activeFile();
+		if (!file) return null;
+		const path = pathOf(file);
+		// The lines may have moved since the execution.
+		return exec.changedFiles().includes(path) ? null : path;
 	});
 
-	// Results describe the file they were computed for: drop them when switching files.
+	// Highlight the next line of each process, or what the user points at.
+	createEffect(() => {
+		const lines: (SourceLine & { label?: string })[] =
+			previewLines() ??
+			edgeLines() ??
+			(exec.inspected()?.state.locals ?? []).flatMap(
+				({ name, pid, location }) =>
+					location ? [{ ...location, label: `${name}#${pid}` }] : [],
+			);
+		const path = highlightedFile();
+		editor.highlight(lines.filter(({ file }) => file === path));
+	});
+
+	// Follow the process that executed the displayed step.
 	createEffect(
-		on(
-			() => editorManager.activeFile()?.id,
-			() => {
-				setPreviewLines(null);
-				setEdgeLines(null);
-				if (exec.mode() === "interactive") exec.stopInteractive();
-			},
-			{ defer: true },
-		),
+		on(exec.inspected, (inspected) => {
+			const step = exec.currentStep();
+			if (!step || !inspected || exec.pickedState() !== null) return;
+			const line =
+				inspected.state.locals.find(({ pid }) => pid === step.pid)?.location ??
+				step.lines[0];
+			if (line && line.file === untrack(highlightedFile))
+				editor.revealLine(line.line);
+		}),
 	);
 
-	const canExecute = () => !!editorManager.activeFile() && isAltFile();
-
 	const actionTitle = (label: string, shortcut?: string) => {
-		if (!editorManager.activeFile()) return `${label} — open a file first`;
+		if (!activeFile()) return `${label} — open a file first`;
 		if (!isAltFile()) return `${label} — only .alt files can be executed`;
 		return shortcut ? `${label} (${shortcut})` : label;
 	};
 
-	const runShortcut = `${modKey}+Enter`;
-	const checkShortcut = `${modKey}+Shift+Enter`;
+	/** The program of the first visit has a problem to find. */
+	const isIntroProgram = createMemo(() => {
+		contentVersion();
+		const file = activeFile();
+		return file !== null && loadFileContent(pathOf(file)) === INTRO_PROGRAM;
+	});
 
 	// Global shortcuts. Capture phase so that they win over the editor keymap.
 	onMount(() => {
@@ -316,8 +365,7 @@ export default function App() {
 			if (!mod || e.key !== "Enter" || e.altKey) return;
 			e.preventDefault();
 			e.stopPropagation();
-			if (e.shiftKey) exec.check();
-			else exec.run();
+			execute(e.shiftKey ? "check" : "run");
 		};
 		window.addEventListener("keydown", handler, true);
 		onCleanup(() => window.removeEventListener("keydown", handler, true));
@@ -325,40 +373,31 @@ export default function App() {
 
 	// ---- Startup -----------------------------------------------------------------
 
-	onMount(() => {
-		if (!sharedEditorFile) return;
-		clearSharedEditorFileFromUrl();
+	/** Open main.alt, or the only file, so that the editor is not empty. */
+	const openDefaultFile = () => {
+		if (activeFile()) return;
+		const files = mockFileSystem();
+		if (editorManager.openPath("main.alt")) return;
+		if (files.length === 1 && files[0].type === "file")
+			editorManager.openFile(files[0]);
+	};
 
-		const existingFile = findFileByPath(
-			mockFileSystem(),
-			sharedEditorFile.fileName,
-		);
-		if (existingFile?.type === "file") {
-			setSharedImportDialog({
-				isOpen: true,
-				content: sharedEditorFile.content,
-				fileName: sharedEditorFile.fileName,
-			});
+	onMount(() => {
+		if (!sharedEditorFile) {
+			openDefaultFile();
 			return;
 		}
-		openNewFile(sharedEditorFile.fileName, sharedEditorFile.content);
-	});
-
-	// Auto-open main.alt (or the only root file) once, so the editor isn't empty on load.
-	createEffect(() => {
-		if (didAutoOpenDefault()) return;
-		setDidAutoOpenDefault(true);
-		if (editorManager.activeFile()) return;
-
-		const fs = mockFileSystem();
-		const main = findFileByPath(fs, "main.alt");
-		if (main?.type === "file") {
-			editorManager.handleFileSelect("main.alt", fs);
-		} else if (fs.length === 1 && fs[0].type === "file") {
-			editorManager.handleFileSelect(
-				getPathFromId(fs, fs[0].id) || fs[0].name,
-				fs,
-			);
+		clearSharedEditorFileFromUrl();
+		const { fileName, content } = sharedEditorFile;
+		const existing = findFileByPath(mockFileSystem(), fileName);
+		if (existing?.type !== "file") {
+			openNewFile(fileName, content);
+		} else if ([content, INTRO_PROGRAM].includes(loadFileContent(fileName))) {
+			// Nothing of the user is lost.
+			saveFileContent(fileName, content);
+			editorManager.openFile(existing);
+		} else {
+			setSharedImportDialog({ isOpen: true, content, fileName });
 		}
 	});
 
@@ -368,23 +407,8 @@ export default function App() {
 		const currentTheme = theme();
 		document.documentElement.dataset.theme = currentTheme;
 		document.body.dataset.theme = currentTheme;
-		editor.updateTheme?.(currentTheme);
+		editor.setTheme(currentTheme);
 	});
-
-	// Reload active file content after the sidebar layout changes to preserve editor content
-	createEffect(
-		on(sidebarCollapsed, () => {
-			setTimeout(() => {
-				const activeFile = editorManager.activeFile();
-				const view = editor.safeEditorView();
-				if (!activeFile || !view) return;
-				const content = loadFileContent(pathOf(activeFile));
-				view.dispatch({
-					changes: { from: 0, to: view.state.doc.length, insert: content },
-				});
-			}, 50);
-		}),
-	);
 
 	// ---- Dialogs -----------------------------------------------------------------
 
@@ -431,41 +455,43 @@ export default function App() {
 		setDeleteConfirmation({ isOpen: false, paths: [] });
 	};
 
-	const handleLoadInCurrentFile = () => {
-		const dialog = loadExampleDialog();
-		setLoadExampleDialog(CLOSED_FILE_DIALOG);
+	/** Load an example. The current file is only replaced if it can contain it. */
+	const loadExample = (content: string, fileName: string) => {
+		const file = activeFile();
+		if (file && isAltFile() && !isReadOnly(pathOf(file)))
+			setLoadExampleDialog({ isOpen: true, content, fileName });
+		else openNewFile(fileName, content);
+	};
 
-		const activeFile = editorManager.activeFile();
-		if (!activeFile) {
-			openNewFile(dialog.fileName, dialog.content);
-			return;
-		}
-		editor.safeUpdateContent(dialog.content);
-		saveFileContent(pathOf(activeFile), dialog.content);
+	const handleLoadInCurrentFile = () => {
+		const { content } = loadExampleDialog();
+		setLoadExampleDialog(CLOSED_FILE_DIALOG);
+		const file = activeFile();
+		if (file) saveFileContent(pathOf(file), content);
 	};
 
 	const handleLoadInNewFile = () => {
-		const dialog = loadExampleDialog();
+		const { fileName, content } = loadExampleDialog();
 		setLoadExampleDialog(CLOSED_FILE_DIALOG);
-		openNewFile(dialog.fileName, dialog.content);
+		openNewFile(fileName, content);
 	};
 
 	const handleReplaceSharedImport = () => {
-		const dialog = sharedImportDialog();
+		const { fileName, content } = sharedImportDialog();
 		setSharedImportDialog(CLOSED_FILE_DIALOG);
-		saveFileContent(dialog.fileName, dialog.content);
-		editorManager.handleFileSelect(dialog.fileName, mockFileSystem());
+		saveFileContent(fileName, content);
+		editorManager.openPath(fileName);
 	};
 
 	const handleSharedImportInNewFile = () => {
-		const dialog = sharedImportDialog();
+		const { fileName, content } = sharedImportDialog();
 		setSharedImportDialog(CLOSED_FILE_DIALOG);
-		openNewFile(dialog.fileName, dialog.content);
+		openNewFile(fileName, content);
 	};
 
 	const handleCancelSharedImport = () => {
 		setSharedImportDialog(CLOSED_FILE_DIALOG);
-		if (!editorManager.activeFile()) setDidAutoOpenDefault(false);
+		openDefaultFile();
 	};
 
 	const handleNewFileClick = () => {
@@ -473,76 +499,7 @@ export default function App() {
 		setGlobalFileCreation({ type: "file", parentPath: "" });
 	};
 
-	const handleErrorFileClick = (
-		filePath: string,
-		line?: number,
-		col?: number,
-	) => {
-		if (!findFileByPath(mockFileSystem(), filePath)) {
-			console.warn(`File not found: ${filePath}`);
-			return;
-		}
-		editorManager.handleFileSelect(filePath, mockFileSystem());
-		showSidebarView("explorer");
-		const view = editor.safeEditorView();
-		if (view && typeof line === "number" && line > 0) {
-			const targetLine = view.state.doc.line(
-				Math.min(line, view.state.doc.lines),
-			);
-			const columnOffset = Math.max(0, (col ?? 1) - 1);
-			const anchor = Math.min(targetLine.from + columnOffset, targetLine.to);
-			view.dispatch({ selection: { anchor }, scrollIntoView: true });
-			view.focus();
-		}
-	};
-
 	// ---- Rendering ---------------------------------------------------------------
-
-	const AppSidebar = () => (
-		<Sidebar
-			files={mockFileSystem()}
-			onFileSelect={(path) =>
-				editorManager.handleFileSelect(path, mockFileSystem())
-			}
-			onNewFile={fileOperations.handleNewFile}
-			onNewFolder={fileOperations.handleNewFolder}
-			onMoveEntry={fileOperations.handleMoveEntry}
-			onRenameEntry={fileOperations.handleRenameEntry}
-			onDeleteEntry={fileOperations.handleDeleteEntry}
-			onCopyEntry={fileOperations.handleCopyEntry}
-			onFileUpload={fileOperations.handleFileUpload}
-			activeFile={editorManager.activeFile()}
-			getFilePath={pathOf}
-			selectedFiles={selectedFiles()}
-			onSelectionChange={setSelectedFiles}
-			creationError={creationError()}
-			setCreationError={setCreationError}
-			checkNameConflict={(destPath, name) =>
-				directoryContains(mockFileSystem(), destPath, name)
-			}
-			showConfirmDialog={(sourcePaths, destPath, conflictingName) =>
-				setMoveConfirmation({
-					isOpen: true,
-					sourcePaths,
-					destPath,
-					conflictingName,
-				})
-			}
-			showDeleteConfirmDialog={(paths) =>
-				setDeleteConfirmation({ isOpen: true, paths })
-			}
-			globalFileCreation={globalFileCreation()}
-			setGlobalFileCreation={setGlobalFileCreation}
-			setFileSystem={setMockFileSystem}
-			onLoadExample={(content, fileName) =>
-				setLoadExampleDialog({ isOpen: true, content, fileName })
-			}
-			activeView={sidebarView()}
-			onViewChange={setSidebarView}
-			isCollapsed={sidebarCollapsed()}
-			onToggleCollapse={toggleSidebarCollapse}
-		/>
-	);
 
 	const ActionButton = (props: {
 		action: ExecutionAction;
@@ -550,26 +507,16 @@ export default function App() {
 		icon: string;
 		shortcut?: string;
 		primary?: boolean;
-		onClick: () => void;
 	}) => (
 		<button
 			type="button"
 			class="vscode-button"
-			classList={{
-				primary: props.primary,
-				active: props.action === "interactive" && exec.mode() === "interactive",
-			}}
-			disabled={!canExecute() || exec.busy() !== null}
+			classList={{ primary: props.primary }}
+			disabled={!isAltFile() || exec.busy() !== null}
 			title={actionTitle(props.label, props.shortcut)}
-			onClick={() => props.onClick()}
+			onClick={() => execute(props.action)}
 		>
-			<i
-				class={
-					exec.busy() === props.action
-						? "codicon codicon-loading codicon-modifier-spin"
-						: `codicon codicon-${props.icon}`
-				}
-			/>
+			<i class={`codicon codicon-${props.icon}`} />
 			<span>{props.label}</span>
 		</button>
 	);
@@ -583,29 +530,68 @@ export default function App() {
 				</div>
 				<div class="actions">
 					<div class="action-group">
-						<ActionButton
-							action="run"
-							label="Run"
-							icon="play"
-							shortcut={runShortcut}
-							primary
-							onClick={exec.run}
-						/>
-						<ActionButton
-							action="check"
-							label="Check"
-							icon="workspace-trusted"
-							shortcut={checkShortcut}
-							onClick={exec.check}
-						/>
-						<ActionButton
-							action="interactive"
-							label="Step"
-							icon="debug-step-over"
-							onClick={exec.startInteractive}
-						/>
+						<Show
+							when={!exec.busy()}
+							fallback={
+								<button
+									type="button"
+									class="vscode-button primary"
+									onClick={() => exec.cancel()}
+								>
+									<i class="codicon codicon-debug-stop" />
+									<span>Stop</span>
+								</button>
+							}
+						>
+							<ActionButton
+								action="run"
+								label="Run"
+								icon="play"
+								shortcut={RUN_SHORTCUT}
+								primary
+							/>
+						</Show>
+						<div class="split-button">
+							<ActionButton
+								action="check"
+								label="Check"
+								icon="workspace-trusted"
+								shortcut={CHECK_SHORTCUT}
+							/>
+							<CheckOptionsMenu exec={exec} />
+						</div>
+						<ActionButton action="step" label="Step" icon="debug-step-over" />
 					</div>
 					<span class="actions-separator" />
+					<button
+						type="button"
+						class="vscode-button icon-only"
+						title="Copy a link to this file"
+						aria-label="Copy a link to this file"
+						disabled={!activeFile()}
+						onClick={shareFile}
+					>
+						<i class="codicon codicon-link" />
+					</button>
+					<button
+						type="button"
+						class="vscode-button icon-only"
+						title={
+							resultsLayout() === "right"
+								? "Move the results below the editor"
+								: "Move the results to the right of the editor"
+						}
+						aria-label={
+							resultsLayout() === "right"
+								? "Move the results below the editor"
+								: "Move the results to the right of the editor"
+						}
+						onClick={toggleResultsLayout}
+					>
+						<i
+							class={`codicon codicon-${resultsLayout() === "right" ? "layout-panel" : "layout-sidebar-right"}`}
+						/>
+					</button>
 					<button
 						type="button"
 						class="vscode-button icon-only theme-toggle-button"
@@ -622,75 +608,128 @@ export default function App() {
 				</div>
 			</header>
 
-			{/* Collapsed sidebar icon strip — overlays the layout while the sidebar panel is at 0 */}
-			<Show when={sidebarCollapsed()}>
-				<div class="collapsed-sidebar-container">
-					<AppSidebar />
-				</div>
-			</Show>
-
-			<div
-				class="content-wrapper"
-				classList={{ "sidebar-collapsed": sidebarCollapsed() }}
-			>
-				<Resizable
-					id="content"
-					as={(props: JSX.HTMLAttributes<HTMLDivElement>) => {
-						const ctx = Resizable.useContext();
-						getResizableSizes = ctx.sizes;
-						setResizableSizes = ctx.setSizes;
-						return <div {...props} />;
-					}}
-				>
+			<div class="content-wrapper">
+				<SidebarTabs
+					activeView={sidebarView()}
+					collapsed={sidebarCollapsed()}
+					onSelect={selectSidebarTab}
+				/>
+				<Resizable id="content">
+					<LayoutAccess />
 					<Resizable.Panel
 						initialSize={0.2}
-						minSize={0.15}
+						minSize={0.12}
 						collapsible
 						collapsedSize={0}
 						onCollapse={() => setSidebarCollapsed(true)}
 						onExpand={() => setSidebarCollapsed(false)}
 						style={{ overflow: "hidden" }}
 					>
-						<AppSidebar />
-					</Resizable.Panel>
-
-					<Resizable.Handle class="Resizable-handle" />
-
-					<Resizable.Panel class="editor-panel" initialSize={0.5} minSize={0.2}>
-						<FileTabs
-							openFiles={editorManager.openFiles()}
-							activeFile={editorManager.activeFile()}
-							getFilePath={pathOf}
-							onTabClick={(file) =>
-								editorManager.handleFileTabClick(file, mockFileSystem())
-							}
-							onTabClose={(file) =>
-								editorManager.handleTabClose(file, mockFileSystem())
-							}
-						/>
-						<Show
-							when={editorManager.activeFile()}
-							fallback={<EmptyEditor onNewFile={handleNewFileClick} />}
-						>
-							<div class="editor-instance-wrapper" ref={editor.ref} />
+						<Show when={!sidebarCollapsed()}>
+							<Sidebar
+								files={mockFileSystem()}
+								onFileSelect={(path) => editorManager.openPath(path)}
+								onNewFile={fileOperations.handleNewFile}
+								onNewFolder={fileOperations.handleNewFolder}
+								onMoveEntry={fileOperations.handleMoveEntry}
+								onRenameEntry={fileOperations.handleRenameEntry}
+								onDeleteEntry={fileOperations.handleDeleteEntry}
+								onCopyEntry={fileOperations.handleCopyEntry}
+								onFileUpload={fileOperations.handleFileUpload}
+								activeFile={activeFile()}
+								getFilePath={pathOf}
+								selectedFiles={selectedFiles()}
+								onSelectionChange={setSelectedFiles}
+								creationError={creationError()}
+								setCreationError={setCreationError}
+								checkNameConflict={(destPath, name) =>
+									directoryContains(mockFileSystem(), destPath, name)
+								}
+								showConfirmDialog={(sourcePaths, destPath, conflictingName) =>
+									setMoveConfirmation({
+										isOpen: true,
+										sourcePaths,
+										destPath,
+										conflictingName,
+									})
+								}
+								showDeleteConfirmDialog={(paths) =>
+									setDeleteConfirmation({ isOpen: true, paths })
+								}
+								globalFileCreation={globalFileCreation()}
+								setGlobalFileCreation={setGlobalFileCreation}
+								setFileSystem={setMockFileSystem}
+								onLoadExample={loadExample}
+								activeView={sidebarView()}
+							/>
 						</Show>
 					</Resizable.Panel>
 
-					<Resizable.Handle class="Resizable-handle" />
+					<Resizable.Handle
+						class="Resizable-handle"
+						aria-label="Resize the sidebar"
+					/>
 
-					<Resizable.Panel class="right-panel" initialSize={0.3} minSize={0.15}>
-						<ResultsPanel
-							exec={exec}
-							editor={editor}
-							theme={theme()}
-							runShortcut={runShortcut}
-							onErrorFileClick={handleErrorFileClick}
-							onPreviewLines={setPreviewLines}
-							onEdgeLines={setEdgeLines}
-						/>
+					<Resizable.Panel initialSize={0.8} minSize={0.4} class="main-panel">
+						<Resizable
+							orientation={
+								resultsLayout() === "right" ? "horizontal" : "vertical"
+							}
+							class="main-layout"
+						>
+							<Resizable.Panel
+								class="editor-panel"
+								initialSize={0.58}
+								minSize={0.2}
+							>
+								<FileTabs
+									openFiles={openFiles()}
+									activeFile={activeFile()}
+									getFilePath={pathOf}
+									onTabClick={editorManager.openFile}
+									onTabClose={editorManager.closeFile}
+								/>
+								<Show
+									when={activeFile() !== null}
+									fallback={<EmptyEditor onNewFile={handleNewFileClick} />}
+								>
+									<div class="editor-instance-wrapper" ref={editor.ref} />
+								</Show>
+							</Resizable.Panel>
+
+							<Resizable.Handle
+								class="Resizable-handle"
+								aria-label="Resize the results"
+							/>
+
+							<Resizable.Panel
+								class="right-panel"
+								initialSize={0.42}
+								minSize={0.2}
+							>
+								<ResultsPanel
+									exec={exec}
+									layout={resultsLayout()}
+									theme={theme()}
+									canExecute={isAltFile()}
+									suggestCheck={isIntroProgram()}
+									shortcuts={{ run: RUN_SHORTCUT, check: CHECK_SHORTCUT }}
+									onExecute={execute}
+									onOpenLine={openAt}
+									onPreviewLines={setPreviewLines}
+									onEdgeLines={setEdgeLines}
+								/>
+							</Resizable.Panel>
+						</Resizable>
 					</Resizable.Panel>
 				</Resizable>
 			</div>
+
+			<Show when={notice()}>
+				<div class="notice" role="status">
+					{notice()}
+				</div>
+			</Show>
 
 			<MoveConfirmationDialog
 				isOpen={moveConfirmation().isOpen}

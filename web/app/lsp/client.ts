@@ -48,6 +48,10 @@ export class LanguageClient {
 		// A failed startup is also reported to requests, without an unhandled rejection.
 		void this.ready.catch(() => {});
 	}
+	/** True once the worker failed or was disposed of. */
+	get isClosed(): boolean {
+		return this.closed;
+	}
 	private notify(message: Notification): void {
 		if (!this.closed) this.worker.postMessage(message);
 	}

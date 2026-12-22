@@ -201,3 +201,44 @@
 	text-align: center;
 	padding: 12px;
 }
+
+/* ── Narrow inspector: the sections are stacked, and never vertical strips ── */
+
+@container inspector (max-width: 420px) {
+	.inspector-sections {
+		flex-direction: column;
+		overflow-y: auto;
+	}
+
+	.inspector-sections .section,
+	.inspector-sections .section.section-collapsed {
+		flex: 0 0 auto;
+		min-width: 0;
+		max-width: none;
+	}
+
+	.section.section-collapsed .collapsible-header {
+		flex-direction: row;
+		gap: 6px;
+		height: auto;
+		padding: 4px 8px;
+	}
+
+	.section.section-collapsed .section-label {
+		flex: 0 1 auto;
+		order: 0;
+		writing-mode: horizontal-tb;
+		letter-spacing: 0.5px;
+		transform: none;
+	}
+
+	.section.section-collapsed .header-count {
+		margin-left: auto;
+		order: 0;
+		font-size: 10px;
+	}
+
+	.section-body {
+		overflow-y: visible;
+	}
+}

@@ -48,4 +48,4 @@ compiles and runs the `file.alt` program multiple times using different random v
 ./target/release/althread-cli check file.alt
 ```
 
-compiles the `file.alt` program, generates the graph of accessible system states, and checks that invariants are respected in each state.
+compiles the `file.alt` program, generates the graph of accessible system states, and checks that there is no deadlock and that the properties of the `always` and `check` blocks hold. Use the `--allow-deadlock` option to accept deadlocks, and the `--max-states <number>` option to change the maximum number of explored states (100,000 by default). The result is described in the section [Verification and Tests](../test.md).

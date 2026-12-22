@@ -59,7 +59,7 @@ impl GitRepository {
     /// Fallback to command line git
     fn clone_with_command(&self) -> Result<(), String> {
         let output = Command::new("git")
-            .args(&["clone", &self.url, &self.local_path.to_string_lossy()])
+            .args(["clone", &self.url, &self.local_path.to_string_lossy()])
             .output()
             .map_err(|e| format!("Failed to execute git command: {}", e))?;
 

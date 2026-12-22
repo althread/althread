@@ -21,6 +21,12 @@ pub struct WaitDependency {
     pub channels_connection: HashSet<String>,
     pub variables: HashSet<String>,
 }
+impl Default for WaitDependency {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl WaitDependency {
     pub fn new() -> Self {
         Self {

@@ -9,6 +9,7 @@ export function useGraphMaximizeHotkeys(
 ) {
 	createEffect(() => {
 		const handleKeyDown = (e: KeyboardEvent) => {
+			if (e.ctrlKey || e.metaKey || e.altKey) return; // e.g. the search of the browser
 			const target = e.target as HTMLElement;
 			if (
 				target.tagName === "INPUT" ||

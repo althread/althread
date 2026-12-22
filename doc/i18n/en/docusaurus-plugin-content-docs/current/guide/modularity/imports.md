@@ -12,9 +12,9 @@ A single `import` block can be declared anywhere in your file. It contains a lis
 
 ```althread
 import {
-    math,
-    cool/fib,
-    display
+    math;
+    cool/fib;
+    display;
 }
 ```
 
@@ -26,9 +26,9 @@ Once imported, you access elements from modules using dot notation:
 
 ```althread
 import {
-    math,
-    cool/fib,
-    display
+    math;
+    cool/fib;
+    display;
 }
 
 main {
@@ -56,9 +56,9 @@ If you have naming conflicts or prefer shorter names, you can use aliasing with 
 
 ```althread
 import {
-    math,
-    cool/fib as fibonacci,
-    display as d
+    math;
+    cool/fib as fibonacci;
+    display as d;
 }
 
 main {
@@ -96,7 +96,7 @@ fn max(a: int, b: int) -> int {
 
 ```althread
 // In main.alt
-import {math}
+import { math; }
 
 main {
     print(math.max(5, 10));      // Works - public function
@@ -140,9 +140,9 @@ Here's a comprehensive example showing various import features:
 ```althread
 // main.alt
 import {
-    utils/math,
-    algorithms/sorting as sort,
-    display
+    utils/math;
+    algorithms/sorting as sort;
+    display;
 }
 
 main {

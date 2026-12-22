@@ -4,7 +4,7 @@ pub mod primary_expression;
 pub mod tuple_expression;
 pub mod unary_expression;
 
-use std::{collections::HashSet, fmt};
+use std::{collections::HashSet, fmt, rc::Rc};
 
 use binary_expression::{BinaryExpression, LocalBinaryExpressionNode};
 use list_expression::{LocalRangeListExpressionNode, RangeListExpression};
@@ -270,7 +270,7 @@ impl InstructionBuilder for BracketExpression {
 
                 let list_type = DataType::List(Box::new(element_type));
                 state.program_stack.push(Variable {
-                    name: "".to_string(),
+                    name: String::new(),
                     depth: state.current_stack_depth,
                     mutable: false,
                     datatype: list_type,
@@ -680,7 +680,9 @@ impl LocalExpressionNode {
                 LocalPrimaryExpressionNode::Expression(e) => e.contains_call(),
                 _ => false,
             },
-            LocalExpressionNode::Tuple(n) => n.values.iter().any(|e| e.contains_call()),
+            LocalExpressionNode::Tuple(n) => {
+                n.values.iter().any(LocalExpressionNode::contains_call)
+            }
             LocalExpressionNode::Range(n) => {
                 n.expression_start.contains_call() || n.expression_end.contains_call()
             }
@@ -691,7 +693,7 @@ impl LocalExpressionNode {
                     LocalCallChainBase::Expr(base) => base.contains_call(),
                     LocalCallChainBase::Name(_) => false,
                 };
-                for seg in n.segments.iter() {
+                for seg in &n.segments {
                     if let LocalCallChainSegment::Invoke { args }
                     | LocalCallChainSegment::Call { args, .. } = seg
                     {
@@ -703,10 +705,7 @@ impl LocalExpressionNode {
             LocalExpressionNode::IfExpr(n) => {
                 n.condition.contains_call()
                     || n.then_expr.contains_call()
-                    || n.else_expr
-                        .as_ref()
-                        .map(|e| e.contains_call())
-                        .unwrap_or(false)
+                    || n.else_expr.as_ref().is_some_and(|e| e.contains_call())
             }
             LocalExpressionNode::ForAll(n) => n.list.contains_call() || n.body.contains_call(),
             LocalExpressionNode::Exists(n) => n.list.contains_call() || n.body.contains_call(),
@@ -728,13 +727,13 @@ impl LocalExpressionNode {
 
     fn quantified_element_type(
         list: &LocalExpressionNode,
-        program_stack: &Vec<Variable>,
+        program_stack: &[Variable],
         pos: &Pos,
     ) -> AlthreadResult<DataType> {
         let mut temp_state = CompilerState::new_with_context(std::rc::Rc::new(
             std::cell::RefCell::new(crate::compiler::CompilationContext::new()),
         ));
-        temp_state.program_stack = program_stack.clone();
+        temp_state.program_stack = program_stack.to_vec();
 
         let list_type = list.datatype(&temp_state).map_err(|err| {
             AlthreadError::new(
@@ -791,7 +790,7 @@ impl LocalExpressionNode {
         args_value: &mut Literal,
         pos: Option<Pos>,
     ) -> Result<Literal, String> {
-        invoke_interface_method(vm.stdlib.as_ref(), name, receiver, args_value, pos)
+        invoke_interface_method(vm.project.stdlib.as_ref(), name, receiver, args_value, pos)
             .map(|(ret, _)| ret)
             .map_err(|e| e.message)
     }
@@ -1346,10 +1345,10 @@ impl LocalExpressionNode {
             LocalExpressionNode::Range(list_exp) => {
                 let start = list_exp.expression_start.eval_with_scope(mem, scope, vm)?;
                 let end = list_exp.expression_end.eval_with_scope(mem, scope, vm)?;
-                Ok(Literal::List(
+                Ok(Literal::list(
                     DataType::Integer,
                     (start.to_integer()?..end.to_integer()?)
-                        .map(|v| Literal::Int(v))
+                        .map(Literal::Int)
                         .collect(),
                 ))
             }
@@ -1392,8 +1391,10 @@ impl LocalExpressionNode {
                     .get(mem.len() - 1 - node.var.index)
                     .ok_or("process variable index does not exist in memory".to_string())?;
                 let (program_name, pid) = match (lit, node.index.as_ref()) {
-                    (Literal::Process(name, pid), None) => (name.clone(), *pid),
-                    (Literal::List(DataType::Process(_name), values), Some(index_expr)) => {
+                    (Literal::Process(name, pid), None) => (name.as_ref(), *pid),
+                    (Literal::List(element_type, values), Some(index_expr))
+                        if matches!(element_type.as_ref(), DataType::Process(_)) =>
+                    {
                         let idx_lit = index_expr.eval_with_scope(mem, scope, vm)?;
                         let idx = idx_lit.to_integer()? as usize;
                         let proc_lit = match values.get(idx) {
@@ -1401,26 +1402,25 @@ impl LocalExpressionNode {
                             None => return Ok(Literal::Bool(false)),
                         };
                         match proc_lit {
-                            Literal::Process(pname, pid) => (pname.clone(), *pid),
+                            Literal::Process(pname, pid) => (pname.as_ref(), *pid),
                             _ => return Ok(Literal::Bool(false)),
                         }
                     }
                     _ => return Ok(Literal::Bool(false)),
                 };
 
-                let prog_state = match vm.running_programs.get(pid) {
-                    Some(p) => p,
-                    None => {
-                        log::debug!(
-                            "reaches({}) for pid {}: process not in running_programs (terminated)",
-                            node.label,
-                            pid
-                        );
-                        if node.label == "end" {
-                            return Ok(Literal::Bool(true));
-                        }
-                        return Ok(Literal::Bool(false));
+                let prog_state = if let Some(p) = vm.running_programs.get(pid) {
+                    p
+                } else {
+                    log::debug!(
+                        "reaches({}) for pid {}: process not in running_programs (terminated)",
+                        node.label,
+                        pid
+                    );
+                    if node.label == "end" {
+                        return Ok(Literal::Bool(true));
                     }
+                    return Ok(Literal::Bool(false));
                 };
 
                 if prog_state.name != program_name {
@@ -1428,8 +1428,9 @@ impl LocalExpressionNode {
                 }
 
                 let program_code = vm
+                    .project
                     .programs_code
-                    .get(&program_name)
+                    .get(program_name)
                     .ok_or("program code not found".to_string())?;
 
                 let label_pc = program_code.labels.get(&node.label).ok_or(format!(
@@ -1458,7 +1459,7 @@ impl LocalExpressionNode {
                     LocalCallChainBase::Expr(base) => Some(base.eval_with_scope(mem, scope, vm)?),
                     LocalCallChainBase::Name(_) => None,
                 };
-                for segment in node.segments.iter() {
+                for segment in &node.segments {
                     match segment {
                         LocalCallChainSegment::Invoke { .. } => {
                             return Err(
@@ -1511,36 +1512,35 @@ impl LocalExpressionNode {
                                 "CallChain Reaches evaluation started for label '{}'",
                                 label
                             );
-                            let (program_name, pid) = match current_value {
-                                Literal::Process(name, pid) => {
+                            let (program_name, pid) =
+                                if let Literal::Process(name, pid) = current_value {
                                     log::debug!("  Current is Process({}, {})", name, pid);
-                                    (name.clone(), *pid)
-                                }
-                                _ => {
+                                    (name.as_ref(), *pid)
+                                } else {
                                     log::debug!("  Current is not a Process: {:?}", current_value);
                                     current = Some(Literal::Bool(false));
                                     continue;
-                                }
-                            };
+                                };
 
-                            let prog_state = match vm.running_programs.get(pid) {
-                                Some(p) => {
-                                    log::debug!(
-                                        "  Process {} (pid={}) found in running_programs",
-                                        program_name,
-                                        pid
-                                    );
-                                    p
+                            let prog_state = if let Some(p) = vm.running_programs.get(pid) {
+                                log::debug!(
+                                    "  Process {} (pid={}) found in running_programs",
+                                    program_name,
+                                    pid
+                                );
+                                p
+                            } else {
+                                log::debug!(
+                                    "  Process {} (pid={}) NOT in running_programs (terminated)",
+                                    program_name,
+                                    pid
+                                );
+                                if label == "end" {
+                                    current = Some(Literal::Bool(true));
+                                } else {
+                                    current = Some(Literal::Bool(false));
                                 }
-                                None => {
-                                    log::debug!("  Process {} (pid={}) NOT in running_programs (terminated)", program_name, pid);
-                                    if label == "end" {
-                                        current = Some(Literal::Bool(true));
-                                    } else {
-                                        current = Some(Literal::Bool(false));
-                                    }
-                                    continue;
-                                }
+                                continue;
                             };
 
                             if prog_state.name != program_name {
@@ -1553,29 +1553,26 @@ impl LocalExpressionNode {
                                 continue;
                             }
 
-                            let program_code = match vm.programs_code.get(&program_name) {
-                                Some(code) => code,
-                                None => {
+                            let program_code =
+                                if let Some(code) = vm.project.programs_code.get(program_name) {
+                                    code
+                                } else {
                                     log::debug!("  Program code for {} not found", program_name);
                                     current = Some(Literal::Bool(false));
                                     continue;
-                                }
-                            };
+                                };
 
-                            let label_pc = match program_code.labels.get(label) {
-                                Some(pc) => {
-                                    log::debug!("  Label '{}' found at pc={}", label, pc);
-                                    pc
-                                }
-                                None => {
-                                    log::debug!(
-                                        "  Label '{}' not found in program {}",
-                                        label,
-                                        program_name
-                                    );
-                                    current = Some(Literal::Bool(false));
-                                    continue;
-                                }
+                            let label_pc = if let Some(pc) = program_code.labels.get(label) {
+                                log::debug!("  Label '{}' found at pc={}", label, pc);
+                                pc
+                            } else {
+                                log::debug!(
+                                    "  Label '{}' not found in program {}",
+                                    label,
+                                    program_name
+                                );
+                                current = Some(Literal::Bool(false));
+                                continue;
                             };
 
                             let (_, pc, _) = prog_state.current_state();
@@ -1591,26 +1588,24 @@ impl LocalExpressionNode {
                 let cond = node.condition.eval_with_scope(mem, scope, vm)?;
                 if cond.is_true() {
                     node.then_expr.eval_with_scope(mem, scope, vm)
+                } else if let Some(else_expr) = &node.else_expr {
+                    else_expr.eval_with_scope(mem, scope, vm)
                 } else {
-                    if let Some(else_expr) = &node.else_expr {
-                        else_expr.eval_with_scope(mem, scope, vm)
-                    } else {
-                        // if A { B } means A -> B. If A is false, result is true.
-                        Ok(Literal::Bool(true))
-                    }
+                    // if A { B } means A -> B. If A is false, result is true.
+                    Ok(Literal::Bool(true))
                 }
             }
             LocalExpressionNode::ForAll(node) => {
                 let list = node.list.eval_with_scope(mem, scope, vm)?;
                 let values = match list {
-                    Literal::List(_, values) => values,
+                    Literal::List(_, values) => Rc::unwrap_or_clone(values),
                     _ => return Err("forall expects a list".to_string()),
                 };
 
                 let mut temp_scope = scope.to_vec();
                 temp_scope.push(node.var_name.clone());
 
-                for value in values.into_iter() {
+                for value in values {
                     let mut temp_mem = mem.clone();
                     temp_mem.push(value);
                     let body_value = node.body.eval_with_scope(&temp_mem, &temp_scope, vm)?;
@@ -1623,14 +1618,14 @@ impl LocalExpressionNode {
             LocalExpressionNode::Exists(node) => {
                 let list = node.list.eval_with_scope(mem, scope, vm)?;
                 let values = match list {
-                    Literal::List(_, values) => values,
+                    Literal::List(_, values) => Rc::unwrap_or_clone(values),
                     _ => return Err("exists expects a list".to_string()),
                 };
 
                 let mut temp_scope = scope.to_vec();
                 temp_scope.push(node.var_name.clone());
 
-                for value in values.into_iter() {
+                for value in values {
                     let mut temp_mem = mem.clone();
                     temp_mem.push(value);
                     let body_value = node.body.eval_with_scope(&temp_mem, &temp_scope, vm)?;
@@ -1746,7 +1741,7 @@ fn shift_non_temp_var_indices(
         }
         LocalExpressionNode::Unary(node) => LocalExpressionNode::Unary(LocalUnaryExpressionNode {
             operand: Box::new(shift_non_temp_var_indices(&node.operand, shift, temp_count)),
-            operator: node.operator.clone(),
+            operator: node.operator,
         }),
         LocalExpressionNode::Tuple(node) => LocalExpressionNode::Tuple(LocalTupleExpressionNode {
             values: node
@@ -1823,7 +1818,7 @@ fn shift_expr_for_embedding(
                 temps_above_self,
                 total_temp_count,
             )),
-            operator: node.operator.clone(),
+            operator: node.operator,
         }),
         LocalExpressionNode::Tuple(node) => LocalExpressionNode::Tuple(LocalTupleExpressionNode {
             values: node
@@ -2160,7 +2155,7 @@ fn lower_runtime_expression(
             let operand = lower_runtime_expression(&node.value.operand, state)?;
             let expr = LocalExpressionNode::Unary(LocalUnaryExpressionNode {
                 operand: Box::new(operand.expr),
-                operator: node.value.operator.value.clone(),
+                operator: node.value.operator.value,
             });
             let result_type = datatype_with_runtime_temps(&expr, &operand.temp_types, state)
                 .map_err(|message| {
@@ -2382,10 +2377,9 @@ fn lower_runtime_expression(
             ),
             BracketContent::ListLiteral(values) => {
                 let mut setup = InstructionBuilderOk::new();
-                let mut existing_results = 0;
                 let mut element_type = None::<DataType>;
 
-                for value in values {
+                for (existing_results, value) in values.iter().enumerate() {
                     let lowered = lower_runtime_expression(value, state)?;
                     if let Some(expected) = &element_type {
                         if lowered.result_type != *expected {
@@ -2406,7 +2400,6 @@ fn lower_runtime_expression(
                         existing_results,
                         &value.pos,
                     ));
-                    existing_results += 1;
                 }
 
                 let element_type = element_type.unwrap_or(DataType::Void);
@@ -2829,7 +2822,7 @@ impl CallChainExpression {
                     let _receiver = state.program_stack.pop();
 
                     state.program_stack.push(Variable {
-                        name: "".to_string(),
+                        name: String::new(),
                         depth: state.current_stack_depth,
                         mutable: false,
                         datatype: method.ret.clone(),
@@ -2859,7 +2852,7 @@ impl InstructionBuilder for Node<Expression> {
             let result_type = lowered.result_type.clone();
             let builder = materialize_lowered_expression(lowered, 0, &self.pos);
             state.program_stack.push(Variable {
-                name: "".to_string(),
+                name: String::new(),
                 depth: state.current_stack_depth,
                 mutable: false,
                 datatype: result_type,
@@ -2900,11 +2893,10 @@ impl InstructionBuilder for Node<Expression> {
         if !vars.is_empty() {
             let mut ordered_vars: Vec<String> = vars.iter().cloned().collect();
             ordered_vars.sort();
-            for var in ordered_vars.iter() {
-                let global_var = state.global_table().get(var).cloned().expect(&format!(
-                    "Error: Variable '{}' not found in global table",
-                    var
-                ));
+            for var in &ordered_vars {
+                let global_var = state.global_table().get(var).cloned().unwrap_or_else(|| {
+                    panic!("Error: Variable '{}' not found in global table", var)
+                });
                 state.program_stack.push(Variable {
                     name: var.clone(),
                     depth: state.current_stack_depth,
@@ -2918,7 +2910,7 @@ impl InstructionBuilder for Node<Expression> {
                 control: InstructionType::GlobalReads {
                     only_const: ordered_vars
                         .iter()
-                        .all(|v| state.global_table()[v].mutable == false),
+                        .all(|v| !state.global_table()[v].mutable),
                     variables: ordered_vars,
                 },
             });
@@ -2934,12 +2926,7 @@ impl InstructionBuilder for Node<Expression> {
             )
         })?;
 
-        if state.in_condition_block {
-            instructions.push(Instruction {
-                pos: Some(self.pos.clone()),
-                control: InstructionType::Expression(local_expr),
-            });
-        } else if !local_expr.contains_call() {
+        if state.in_condition_block || !local_expr.contains_call() {
             instructions.push(Instruction {
                 pos: Some(self.pos.clone()),
                 control: InstructionType::Expression(local_expr),
@@ -2964,7 +2951,7 @@ impl InstructionBuilder for Node<Expression> {
                     LocalExpressionNode::Unary(node) => {
                         LocalExpressionNode::Unary(LocalUnaryExpressionNode {
                             operand: Box::new(shift_var_indices(&node.operand, shift)),
-                            operator: node.operator.clone(),
+                            operator: node.operator,
                         })
                     }
                     LocalExpressionNode::Tuple(node) => {
@@ -3034,7 +3021,7 @@ impl InstructionBuilder for Node<Expression> {
                                 shift,
                                 temp_count,
                             )),
-                            operator: node.operator.clone(),
+                            operator: node.operator,
                         })
                     }
                     LocalExpressionNode::Tuple(node) => {
@@ -3149,7 +3136,7 @@ impl InstructionBuilder for Node<Expression> {
                             compile_recursive(&node.operand, state)?;
                         let new_expr = LocalExpressionNode::Unary(LocalUnaryExpressionNode {
                             operand: Box::new(operand_expr),
-                            operator: node.operator.clone(),
+                            operator: node.operator,
                         });
                         Ok((new_expr, builder, calls))
                     }
@@ -3253,7 +3240,7 @@ impl InstructionBuilder for Node<Expression> {
         }
 
         state.program_stack.push(Variable {
-            name: "".to_string(),
+            name: String::new(),
             depth: state.current_stack_depth,
             mutable: false,
             datatype: result_type,
@@ -3297,7 +3284,7 @@ impl Expression {
                         node.value.base.value.add_dependencies(dependencies);
                     }
                 }
-                for segment in node.value.segments.iter() {
+                for segment in &node.value.segments {
                     if let CallChainSegment::Invoke { args } | CallChainSegment::Call { args, .. } =
                         segment
                     {
@@ -3308,10 +3295,7 @@ impl Expression {
         }
     }
     pub fn is_tuple(&self) -> bool {
-        match self {
-            Self::Tuple(_) => true,
-            _ => false,
-        }
+        matches!(self, Self::Tuple(_))
     }
 }
 
@@ -3348,7 +3332,7 @@ impl Expression {
                         node.value.base.value.get_vars(vars);
                     }
                 }
-                for segment in node.value.segments.iter() {
+                for segment in &node.value.segments {
                     if let CallChainSegment::Invoke { args } | CallChainSegment::Call { args, .. } =
                         segment
                     {

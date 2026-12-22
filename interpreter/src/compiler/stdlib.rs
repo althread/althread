@@ -35,6 +35,12 @@ impl Debug for Interface {
     }
 }
 
+impl Default for Stdlib {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Stdlib {
     pub fn new() -> Self {
         Self {
@@ -103,14 +109,14 @@ impl Stdlib {
                                     ".push() expects exactly one argument: l.push(value);".to_string()
                                 ));
                             }
-                            if dtype != &v[0].get_datatype() {
+                            if **dtype != v[0].get_datatype() {
                                 return Err(AlthreadError::new(
                                     ErrorType::RuntimeError,
                                     pos,
                                     format!("List of type {} can only accept values of the same type ({} given)", dtype, v[0].get_datatype())
                                 ));
                             }
-                            list.push(v[0].clone());
+                            Rc::make_mut(list).push(v[0].clone());
                         }
                         else {
                             Err(AlthreadError::new(
@@ -145,7 +151,7 @@ impl Stdlib {
                                     format!("Index out of bounds: {}", idx),
                                 ));
                             }
-                            Ok(list.remove(idx as usize))
+                            Ok(Rc::make_mut(list).remove(idx as usize))
                         } else {
                             Err(AlthreadError::new(
                                 ErrorType::RuntimeError,
@@ -178,14 +184,14 @@ impl Stdlib {
                                     format!("Index out of bounds: {}", idx)
                                 ));
                             }
-                            if dtype != &v[1].get_datatype() {
+                            if **dtype != v[1].get_datatype() {
                                 return Err(AlthreadError::new(
                                     ErrorType::RuntimeError,
                                     pos,
                                     format!("List of type {:?} can only accept values of the same type ({} given)", dtype, v[1].get_datatype())
                                 ));
                             }
-                            list[idx] = v[1].clone();
+                            Rc::make_mut(list)[idx] = v[1].clone();
                         }
                         else {
                             return Err(AlthreadError::new(
@@ -215,11 +221,11 @@ impl Stdlib {
                             }
                             Ok(list[v as usize].clone())
                         } else {
-                            return Err(AlthreadError::new(
+                            Err(AlthreadError::new(
                                 ErrorType::RuntimeError,
                                 pos,
                                 "Expected List".to_string(),
-                            ));
+                            ))
                         }
                     }),
                 });
@@ -230,20 +236,18 @@ impl Stdlib {
                     args: vec![],
                     ret: DataType::Integer,
                     mutates_receiver: false,
-                    f: Rc::new(|list, _v, pos| {
-                        match list {
-                            Literal::Tuple(v) => Ok(Literal::Int(v.len() as i64)),
-                            _ => Err(AlthreadError::new(
-                                ErrorType::RuntimeError,
-                                pos,
-                                "Expected tuple".to_string(),
-                            )),
-                        }
+                    f: Rc::new(|list, _v, pos| match list {
+                        Literal::Tuple(v) => Ok(Literal::Int(v.len() as i64)),
+                        _ => Err(AlthreadError::new(
+                            ErrorType::RuntimeError,
+                            pos,
+                            "Expected tuple".to_string(),
+                        )),
                     }),
                 });
-                for s in 0..t.len(){
-                    let size = s.clone();
-                    let func_name : String =String::from("set") + &size.to_string();
+                for s in 0..t.len() {
+                    let size = s;
+                    let func_name: String = String::from("set") + &size.to_string();
                     new_interfaces.push(Interface {
                         name: func_name.clone(),
                         args: vec![t[size].clone()],
@@ -260,11 +264,11 @@ impl Stdlib {
                                 ));
                             }
                             if let Literal::Tuple(tuple) = tuple {
-                                if tuple.len() <= 0 {
+                                if tuple.is_empty() {
                                     return Err(AlthreadError::new(
                                         ErrorType::RuntimeError,
                                         pos,
-                                        format!("Set on an empty tuple")
+                                        "Set on an empty tuple".to_string()
                                     ));
                                 }
                                 let value = v[0].clone();
@@ -290,34 +294,33 @@ impl Stdlib {
                         }),
                     });
                 }
-                for s in 0..t.len()
-                {
-                    let size = s.clone();
+                for s in 0..t.len() {
+                    let size = s;
                     new_interfaces.push(Interface {
                         name: size.to_string(),
                         args: vec![],
                         ret: t[size].clone(),
                         mutates_receiver: false,
                         f: Rc::new(move |tuple, _v, pos| {
-                            if let Literal::Tuple(vec ) = tuple {
-                                if vec.len() <=0  {
+                            if let Literal::Tuple(vec) = tuple {
+                                if vec.is_empty() {
                                     return Err(AlthreadError::new(
                                         ErrorType::RuntimeError,
                                         pos,
-                                        format!(" First call on a empty Tuple"),
+                                        " First call on a empty Tuple".to_string(),
                                     ));
                                 }
                                 Ok(vec[size].clone())
                             } else {
-                                return Err(AlthreadError::new(
+                                Err(AlthreadError::new(
                                     ErrorType::RuntimeError,
                                     pos,
                                     "Expected tuple".to_string(),
-                                ));
+                                ))
                             }
                         }),
                     });
-                } 
+                }
             }
             _ => {}
         }

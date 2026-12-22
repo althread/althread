@@ -10,7 +10,33 @@ unsafe_code = "forbid"
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }
 pedantic = { level = "deny", priority = -1 }
+# Pedantic lints that would only add noise to this code base.
 too_many_lines = "allow"
+too_many_arguments = "allow"
+type_complexity = "allow"
+uninlined_format_args = "allow"
+must_use_candidate = "allow"
+return_self_not_must_use = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+doc_markdown = "allow"
+similar_names = "allow"
+struct_excessive_bools = "allow"
+implicit_hasher = "allow"
+format_push_string = "allow"
+match_same_arms = "allow"
+manual_let_else = "allow"
+assigning_clones = "allow"
+module_inception = "allow"
+needless_pass_by_value = "allow"
+needless_continue = "allow"
+unused_self = "allow"
+unnecessary_wraps = "allow"
+# Integers of the language are i64, while the interpreter indexes with usize.
+cast_possible_truncation = "allow"
+cast_possible_wrap = "allow"
+cast_sign_loss = "allow"
+cast_precision_loss = "allow"
 
 [workspace.dependencies]
 althread = { path = "interpreter" }
@@ -27,7 +53,8 @@ tsify = { version = "0.4", features = ["js"] }
 ordered-float = "4.2.2"
 log = "0.4"
 env_logger = "0.10"
-web-sys = { version = "0.3", features = ["console"] }
+js-sys = "0.3"
+self_cell = "1.3"
 console_error_panic_hook = "0.1"
 toml = "0.8"
 

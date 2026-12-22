@@ -39,6 +39,7 @@ impl<'a> ControlFlowGraph<'a> {
     /// and builds the CFG recursively from the function body statements.
     /// Args:
     ///   - `fn_body_node`: The AST node representing the function body.
+    ///
     /// Returns:
     ///   - A `ControlFlowGraph` instance representing the control flow of the function.
     pub fn from_function(fn_body_node: &'a Node<Block>) -> Self {
@@ -101,12 +102,10 @@ impl<'a> ControlFlowGraph<'a> {
         for id_of_open_end_node in open_ends_from_body {
             let node = nodes.get_mut(&id_of_open_end_node).unwrap();
 
-            if !node.is_return {
-                if !node.successors.contains(&exit_node_id) {
-                    node.successors.push(exit_node_id);
-                    if let Some(exit_node) = nodes.get_mut(&exit_node_id) {
-                        exit_node.predecessors.push(id_of_open_end_node);
-                    }
+            if !node.is_return && !node.successors.contains(&exit_node_id) {
+                node.successors.push(exit_node_id);
+                if let Some(exit_node) = nodes.get_mut(&exit_node_id) {
+                    exit_node.predecessors.push(id_of_open_end_node);
                 }
             }
         }
@@ -193,7 +192,7 @@ impl<'a> ControlFlowGraph<'a> {
                 }
                 Statement::Atomic(atomic_node) => {
                     let inner_stmt_node_ref: &Node<Statement> =
-                        &atomic_node.value.statement.as_ref();
+                        atomic_node.value.statement.as_ref();
 
                     let (_inner_atomic_entry_id, inner_atomic_open_ends) =
                         ControlFlowGraph::build_cfg_recursive(
@@ -332,7 +331,7 @@ impl<'a> ControlFlowGraph<'a> {
                     succesor_id,
                     path_has_return_up_to_and_including_current,
                     effective_pos_for_this_step.clone(),
-                ))
+                ));
             }
 
             visited_on_current_path.remove(&current_node_id);

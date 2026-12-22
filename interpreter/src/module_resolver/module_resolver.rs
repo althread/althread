@@ -117,10 +117,8 @@ impl<F: FileSystem + Clone> ModuleResolver<F> {
             }
 
             import_stack.push(resolved.path.clone());
-            let module_ast = parser::parse_ast(
-                &module_content,
-                &resolved.path.to_string_lossy().to_string(),
-            )?;
+            let module_ast =
+                parser::parse_ast(&module_content, resolved.path.to_string_lossy().as_ref())?;
 
             if let Some(import_block) = &module_ast.import_block {
                 let mut nested_resolver = Self::new(&resolved.path, self.filesystem.clone());
@@ -186,7 +184,7 @@ impl<F: FileSystem + Clone> ModuleResolver<F> {
             None, // Use None instead of Some(Pos::default()) to avoid the line number issue
             format!(
                 "Module '{}' not found in path '{}'",
-                import_path.to_string(),
+                import_path,
                 self.current_file_dir.display()
             ),
         ))
@@ -194,10 +192,10 @@ impl<F: FileSystem + Clone> ModuleResolver<F> {
 
     fn resolve_local_path(
         &self,
-        base_path: &PathBuf,
+        base_path: &Path,
     ) -> AlthreadResult<Option<(PathBuf, ModuleType)>> {
         let file_path = base_path.with_extension("alt");
-        let dir_path = base_path.clone();
+        let dir_path = base_path.to_path_buf();
         let mod_file_path = dir_path.join("mod.alt");
 
         let file_exists = self.filesystem.is_file(&file_path);
@@ -270,16 +268,14 @@ impl<F: FileSystem + Clone> ModuleResolver<F> {
         let mut sub_modules = Vec::new();
 
         if let Ok(entries) = std::fs::read_dir(dir_path) {
-            for entry in entries {
-                if let Ok(entry) = entry {
-                    let path = entry.path();
-                    if path.is_file() && path.extension().map_or(false, |ext| ext == "alt") {
-                        if let Some(name) = path.file_stem().and_then(|s| s.to_str()) {
-                            sub_modules.push(SubModule {
-                                name: name.to_string(),
-                                path: path.clone(),
-                            });
-                        }
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_file() && path.extension().is_some_and(|ext| ext == "alt") {
+                    if let Some(name) = path.file_stem().and_then(|s| s.to_str()) {
+                        sub_modules.push(SubModule {
+                            name: name.to_string(),
+                            path: path.clone(),
+                        });
                     }
                 }
             }
@@ -339,8 +335,9 @@ impl<F: FileSystem + Clone> ModuleResolver<F> {
         // Try to resolve from cache
         if let Some((cached_path, module_type)) = self.find_cached_dependency(&import_str) {
             println!(
-                "Found cached dependency for '{}': {:?}",
-                import_str, cached_path
+                "Found cached dependency for '{}': {}",
+                import_str,
+                cached_path.display()
             );
             return Ok((cached_path, module_type));
         }
@@ -417,17 +414,13 @@ impl<F: FileSystem + Clone> ModuleResolver<F> {
         // Look for any version directory (we'll implement proper version resolution later)
         let mut available_version = None;
         if let Ok(entries) = std::fs::read_dir(&dep_base_path) {
-            for entry in entries {
-                if let Ok(entry) = entry {
-                    let version_path = entry.path();
-                    if version_path.is_dir() {
-                        // Try to resolve the hierarchical import within the cached dependency
-                        if let Some(resolved) =
-                            self.resolve_cached_import(&version_path, import_str)
-                        {
-                            available_version = Some(resolved);
-                            break;
-                        }
+            for entry in entries.flatten() {
+                let version_path = entry.path();
+                if version_path.is_dir() {
+                    // Try to resolve the hierarchical import within the cached dependency
+                    if let Some(resolved) = self.resolve_cached_import(&version_path, import_str) {
+                        available_version = Some(resolved);
+                        break;
                     }
                 }
             }
@@ -590,7 +583,7 @@ impl<F: FileSystem + Clone> ModuleResolver<F> {
     }
 }
 
-pub fn format_import_stack(import_stack: &Vec<PathBuf>) -> String {
+pub fn format_import_stack(import_stack: &[PathBuf]) -> String {
     if import_stack.is_empty() {
         return "(empty)".to_string();
     }

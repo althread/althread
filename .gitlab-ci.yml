@@ -13,7 +13,7 @@ test-rust:
   image: rust:latest
   script:
     - cargo test --all
-    - sh test-examples.sh
+    - bash test-examples.sh
 
 build-rust:
   stage: build-rust
@@ -41,6 +41,8 @@ pages:
   script:
     - cd web
     - pnpm install # install dependencies
+    - pnpm generate-examples
+    - pnpm build-lezer
     - pnpm build --base ./
     - mv dist ../public
   cache:

@@ -10,8 +10,9 @@
 	background: var(--app-code-bg);
 	padding: 4px 8px;
 	display: flex;
+	flex-wrap: wrap;
 	align-items: center;
-	gap: 12px;
+	gap: 4px 6px;
 	border-bottom: 1px solid var(--app-border-strong);
 }
 
@@ -26,11 +27,13 @@
 .process-pc,
 .process-line {
 	font-family: var(--app-font-mono);
-	font-size: 12px;
-	padding: 4px 8px;
+	font-size: 11.5px;
+	padding: 3px 6px;
 	background: var(--app-surface);
+	border: none;
 	border-radius: 3px;
 	color: var(--app-text-muted);
+	white-space: nowrap;
 }
 
 .process-pc {
@@ -39,6 +42,11 @@
 
 .process-line {
 	color: var(--app-syntax-type);
+	cursor: pointer;
+}
+
+.process-line:hover {
+	text-decoration: underline;
 }
 
 .process-card-body {

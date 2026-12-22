@@ -35,7 +35,7 @@ impl fmt::Display for LocalTupleExpressionNode {
             "({})",
             self.values
                 .iter()
-                .map(|v| v.to_string())
+                .map(std::string::ToString::to_string)
                 .collect::<Vec<String>>()
                 .join(", ")
         )
@@ -88,8 +88,8 @@ impl TupleExpression {
         }
     }
     pub fn destruct_tuple(
-        variable_names: &Vec<String>,
-        types: &Vec<DataType>,
+        variable_names: &[String],
+        types: &[DataType],
         state: &mut CompilerState,
         pos: Pos,
     ) -> AlthreadResult<Instruction> {
@@ -106,7 +106,7 @@ impl TupleExpression {
         }
         // remove the top of the stack and checking that the types are correct
         let top = state.program_stack.pop().expect("empty stack");
-        if top.datatype != DataType::Tuple(types.clone()) {
+        if top.datatype != DataType::Tuple(types.to_vec()) {
             return Err(AlthreadError::new(
                 ErrorType::TypeError,
                 Some(pos),
@@ -125,9 +125,7 @@ impl TupleExpression {
                 datatype: types[i].clone(),
                 depth: state.current_stack_depth,
                 declare_pos: Some(pos.clone()),
-
-            })
-
+            });
         }
         // Err(AlthreadError::new(
         //         ErrorType::TypeError,

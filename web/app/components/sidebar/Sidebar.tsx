@@ -4,7 +4,7 @@ import type { SearchResult } from "@components/search/SearchView";
 import SearchView from "@components/search/SearchView";
 import { isMac, modKey } from "@utils/platform";
 import { loadFileContent } from "@utils/storage";
-import { createEffect, createSignal, onCleanup, Show } from "solid-js";
+import { For, onCleanup, onMount, Show } from "solid-js";
 import HelpView from "./HelpView";
 import PackageManagerView from "./PackageManagerView";
 import "./Sidebar.css";
@@ -46,79 +46,65 @@ interface SidebarProps {
 	// Help View props
 	onLoadExample?: (content: string, fileName: string) => void;
 
-	// Sidebar control
-	activeView?: SidebarView;
-	onViewChange?: (view: SidebarView) => void;
-	isCollapsed?: boolean;
-	onToggleCollapse?: () => void;
+	activeView: SidebarView;
 }
 
-export default function Sidebar(props: SidebarProps) {
-	const [internalActiveView, setInternalActiveView] =
-		createSignal<SidebarView>("explorer");
+const VIEWS: {
+	view: SidebarView;
+	label: string;
+	icon: string;
+	key: string;
+}[] = [
+	{ view: "explorer", label: "File explorer", icon: "files", key: "E" },
+	{ view: "search", label: "Search", icon: "search", key: "F" },
+	{ view: "packages", label: "Package manager", icon: "package", key: "P" },
+	{ view: "help", label: "Help and examples", icon: "question", key: "I" },
+];
 
-	// Use controlled or uncontrolled mode
-	const activeView = () =>
-		props.activeView !== undefined ? props.activeView : internalActiveView();
-	const setActiveView = (view: SidebarView) => {
-		if (props.onViewChange) {
-			props.onViewChange(view);
-		} else {
-			setInternalActiveView(view);
-		}
-	};
-
-	// Handle tab clicks with collapse logic
-	const handleTabClick = (view: SidebarView) => {
-		if (props.isCollapsed && props.onToggleCollapse) {
-			// When collapsed, any tab click expands and sets that view
-			props.onToggleCollapse();
-			setActiveView(view);
-		} else if (activeView() === view && props.onToggleCollapse) {
-			// Clicking on active tab when expanded - collapse
-			props.onToggleCollapse();
-		} else {
-			// Normal tab switching when expanded
-			setActiveView(view);
-		}
-	};
-
-	// Handle keyboard shortcuts for sidebar tabs
-	createEffect(() => {
-		const handleKeyDown = (e: KeyboardEvent) => {
-			// Use Cmd on macOS, Ctrl on other platforms
-			const modifier = isMac ? e.metaKey : e.ctrlKey;
-
-			// Check for Cmd+Shift (macOS) or Ctrl+Shift (other platforms) combinations
-			if (modifier && e.shiftKey) {
-				switch (e.key.toLowerCase()) {
-					case "e":
-						e.preventDefault();
-						handleTabClick("explorer");
-						break;
-					case "f":
-						e.preventDefault();
-						handleTabClick("search");
-						break;
-					case "p":
-						e.preventDefault();
-						handleTabClick("packages");
-						break;
-					case "i":
-						e.preventDefault();
-						handleTabClick("help");
-						break;
-				}
-			}
+/** The icons that select the view of the sidebar. They are always visible. */
+export function SidebarTabs(props: {
+	activeView: SidebarView;
+	collapsed: boolean;
+	onSelect: (view: SidebarView) => void;
+}) {
+	onMount(() => {
+		const onKeyDown = (e: KeyboardEvent) => {
+			if (!(isMac ? e.metaKey : e.ctrlKey) || !e.shiftKey || e.altKey) return;
+			const tab = VIEWS.find(({ key }) => key === e.key.toUpperCase());
+			if (!tab) return;
+			e.preventDefault();
+			props.onSelect(tab.view);
 		};
-
-		document.addEventListener("keydown", handleKeyDown);
-
-		onCleanup(() => {
-			document.removeEventListener("keydown", handleKeyDown);
-		});
+		document.addEventListener("keydown", onKeyDown);
+		onCleanup(() => document.removeEventListener("keydown", onKeyDown));
 	});
 
+	return (
+		<nav class="sidebar-tabs" aria-label="Sidebar">
+			<For each={VIEWS}>
+				{({ view, label, icon, key }) => {
+					const isShown = () => !props.collapsed && props.activeView === view;
+					return (
+						<button
+							type="button"
+							class="sidebar-tab"
+							classList={{ active: isShown() }}
+							aria-label={label}
+							aria-expanded={isShown()}
+							title={`${label} (${modKey}+Shift+${key})`}
+							onClick={() => props.onSelect(view)}
+						>
+							<i class={`codicon codicon-${icon}`} />
+						</button>
+					);
+				}}
+			</For>
+		</nav>
+	);
+}
+
+/** The view selected by the tabs. */
+export default function Sidebar(props: SidebarProps) {
 	// Create search results for files with content
 	const fileSearchResults = (): SearchResult[] => {
 		const results: SearchResult[] = [];
@@ -152,97 +138,52 @@ export default function Sidebar(props: SidebarProps) {
 	};
 
 	return (
-		<div class={`sidebar ${props.isCollapsed ? "collapsed" : ""}`}>
-			<div class="sidebar-tabs">
-				<button
-					type="button"
-					class={`sidebar-tab ${activeView() === "explorer" ? "active" : ""}`}
-					onClick={() => handleTabClick("explorer")}
-					title={`File Explorer (${modKey}+Shift+E)`}
-				>
-					<i class="codicon codicon-files"></i>
-				</button>
-				<button
-					type="button"
-					class={`sidebar-tab ${activeView() === "search" ? "active" : ""}`}
-					onClick={() => handleTabClick("search")}
-					title={`Search (${modKey}+Shift+F)`}
-				>
-					<i class="codicon codicon-search"></i>
-				</button>
-				<button
-					type="button"
-					class={`sidebar-tab ${activeView() === "packages" ? "active" : ""}`}
-					onClick={() => handleTabClick("packages")}
-					title={`Package Manager (${modKey}+Shift+P)`}
-				>
-					<i class="codicon codicon-package"></i>
-				</button>
-				<button
-					type="button"
-					class={`sidebar-tab ${activeView() === "help" ? "active" : ""}`}
-					onClick={() => handleTabClick("help")}
-					title={`Help & Resources (${modKey}+Shift+I)`}
-				>
-					<i class="codicon codicon-question"></i>
-				</button>
-			</div>
+		<div class="sidebar-content">
+			<Show when={props.activeView === "explorer"}>
+				<FileExplorer
+					files={props.files}
+					onFileSelect={props.onFileSelect}
+					onNewFile={props.onNewFile}
+					onNewFolder={props.onNewFolder}
+					onMoveEntry={props.onMoveEntry}
+					onRenameEntry={props.onRenameEntry}
+					onDeleteEntry={props.onDeleteEntry}
+					onCopyEntry={props.onCopyEntry}
+					onFileUpload={props.onFileUpload}
+					activeFile={props.activeFile}
+					getFilePath={props.getFilePath}
+					selectedFiles={props.selectedFiles}
+					onSelectionChange={props.onSelectionChange}
+					creationError={props.creationError}
+					setCreationError={props.setCreationError}
+					checkNameConflict={props.checkNameConflict}
+					showConfirmDialog={props.showConfirmDialog}
+					showDeleteConfirmDialog={props.showDeleteConfirmDialog}
+					globalFileCreation={props.globalFileCreation}
+					setGlobalFileCreation={props.setGlobalFileCreation}
+				/>
+			</Show>
 
-			<Show when={!props.isCollapsed}>
-				<div class="sidebar-content">
-					<Show when={activeView() === "explorer"}>
-						<FileExplorer
-							files={props.files}
-							onFileSelect={props.onFileSelect}
-							onNewFile={props.onNewFile}
-							onNewFolder={props.onNewFolder}
-							onMoveEntry={props.onMoveEntry}
-							onRenameEntry={props.onRenameEntry}
-							onDeleteEntry={props.onDeleteEntry}
-							onCopyEntry={props.onCopyEntry}
-							onFileUpload={props.onFileUpload}
-							activeFile={props.activeFile}
-							getFilePath={props.getFilePath}
-							selectedFiles={props.selectedFiles}
-							onSelectionChange={props.onSelectionChange}
-							creationError={props.creationError}
-							setCreationError={props.setCreationError}
-							checkNameConflict={props.checkNameConflict}
-							showConfirmDialog={props.showConfirmDialog}
-							showDeleteConfirmDialog={props.showDeleteConfirmDialog}
-							globalFileCreation={props.globalFileCreation}
-							setGlobalFileCreation={props.setGlobalFileCreation}
-						/>
-					</Show>
+			<Show when={props.activeView === "search"}>
+				<SearchView
+					placeholder="Search files..."
+					items={fileSearchResults()}
+					searchFields={["title", "subtitle", "description", "content", "path"]}
+					emptyMessage="No files to search"
+					noResultsMessage="No files match your search"
+					showAllByDefault={false}
+				/>
+			</Show>
 
-					<Show when={activeView() === "search"}>
-						<SearchView
-							placeholder="Search files..."
-							items={fileSearchResults()}
-							searchFields={[
-								"title",
-								"subtitle",
-								"description",
-								"content",
-								"path",
-							]}
-							emptyMessage="No files to search"
-							noResultsMessage="No files match your search"
-							showAllByDefault={false}
-						/>
-					</Show>
+			<Show when={props.activeView === "packages"}>
+				<PackageManagerView
+					fileSystem={props.files}
+					setFileSystem={props.setFileSystem}
+				/>
+			</Show>
 
-					<Show when={activeView() === "packages"}>
-						<PackageManagerView
-							fileSystem={props.files}
-							setFileSystem={props.setFileSystem}
-						/>
-					</Show>
-
-					<Show when={activeView() === "help"}>
-						<HelpView onLoadExample={props.onLoadExample} />
-					</Show>
-				</div>
+			<Show when={props.activeView === "help"}>
+				<HelpView onLoadExample={props.onLoadExample} />
 			</Show>
 		</div>
 	);

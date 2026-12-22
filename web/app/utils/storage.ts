@@ -1,10 +1,39 @@
 import type { FileSystemEntry } from "@components/fileexplorer/FileExplorer";
+import { INTRO_PROGRAM } from "@examples/intro";
+import { createSignal } from "solid-js";
 
 export const STORAGE_KEYS = {
 	FILE_SYSTEM: "althread-file-system",
 	FILE_CONTENT_PREFIX: "althread-file-content-",
 	EDITOR_THEME: "althread-editor-theme",
+	OPEN_FILES: "althread-open-files",
+	RESULTS_LAYOUT: "althread-results-layout",
+	CHECK_OPTIONS: "althread-check-options",
 };
+
+const [contentVersion, setContentVersion] = createSignal(0);
+
+/** Changes each time the content of a file is saved. */
+export { contentVersion };
+
+/** True if nothing was saved by a previous visit. */
+export const isFirstVisit = () =>
+	localStorage.getItem(STORAGE_KEYS.FILE_SYSTEM) === null;
+
+/** Read a value saved as JSON, or return the fallback if there is none. */
+export const loadSetting = <T extends object>(key: string, fallback: T): T => {
+	try {
+		const value = JSON.parse(localStorage.getItem(key) ?? "null");
+		return value && typeof value === "object"
+			? { ...fallback, ...value }
+			: fallback;
+	} catch {
+		return fallback;
+	}
+};
+
+export const saveSetting = (key: string, value: object) =>
+	localStorage.setItem(key, JSON.stringify(value));
 
 export type EditorTheme = "dark" | "light";
 
@@ -40,6 +69,7 @@ export const loadFileSystem = (): FileSystemEntry[] => {
 
 export const saveFileContent = (fileName: string, content: string) => {
 	localStorage.setItem(STORAGE_KEYS.FILE_CONTENT_PREFIX + fileName, content);
+	setContentVersion((version) => version + 1);
 };
 
 export const loadFileContent = (fileName: string): string => {
@@ -50,14 +80,13 @@ export const loadFileContent = (fileName: string): string => {
 		return content;
 	}
 
-	// Default content for main entrypoint
+	// The first visit starts with a program worth checking.
 	if (fileName === "main.alt") {
-		const defaultMain = `// Althread program\n\nmain {\n    // write your code here\n}\n`;
 		localStorage.setItem(
-			STORAGE_KEYS.FILE_CONTENT_PREFIX + "main.alt",
-			defaultMain,
+			STORAGE_KEYS.FILE_CONTENT_PREFIX + fileName,
+			INTRO_PROGRAM,
 		);
-		return defaultMain;
+		return INTRO_PROGRAM;
 	}
 
 	return "// New file\n";

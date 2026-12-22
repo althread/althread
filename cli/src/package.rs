@@ -3,6 +3,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[allow(clippy::struct_field_names)] // `package` is a section of alt.toml
 pub struct Package {
     pub package: PackageInfo,
     #[serde(default)]
@@ -111,13 +112,8 @@ impl DependencyInfo {
 
         let is_local = !url.contains('.') || url.starts_with("./") || url.starts_with("../");
 
-        // For remote dependencies, the name should be the last part of the URL
-        // For local dependencies, the name should be the last part of the path
-        let name = if is_local {
-            url.split('/').last().unwrap_or(&url).to_string()
-        } else {
-            url.split('/').last().unwrap_or(&url).to_string()
-        };
+        // The last part of the URL or of the local path.
+        let name = url.split('/').next_back().unwrap_or(&url).to_string();
 
         Ok(DependencyInfo {
             name,

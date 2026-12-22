@@ -23,6 +23,7 @@ import {
 	Compartment,
 	EditorState,
 	type Extension,
+	type Range,
 	StateEffect,
 	StateField,
 } from "@codemirror/state";
@@ -41,14 +42,13 @@ import {
 	rectangularSelection,
 	WidgetType,
 } from "@codemirror/view";
-import { createCodeMirror } from "solid-codemirror";
-import { createEffect } from "solid-js";
+import { createSignal, onCleanup } from "solid-js";
 import type { LanguageOptions } from "../../lsp/extension";
 import {
 	type CodeEditorTheme,
 	createCustomSyntaxHighlighting,
 } from "./custom-style";
-import editor_lang from "./editor-lang";
+import editor_lang, { exampleLanguage } from "./editor-lang";
 
 const fileExtension = (filePath: string) =>
 	filePath.split(".").pop()?.toLowerCase() ?? "";
@@ -97,13 +97,15 @@ const loadOtherLanguage = async (filePath: string): Promise<Extension> => {
 };
 
 // Define effect for highlighting lines
-const addHighlightEffect =
-	StateEffect.define<{ line: number; label?: string }[]>();
-const clearHighlightEffect = StateEffect.define();
+const addHighlightEffect = StateEffect.define<HighlightedLine[]>();
+const clearHighlightEffect = StateEffect.define<null>();
 
 class ProcessBadgeWidget extends WidgetType {
 	constructor(readonly label: string) {
 		super();
+	}
+	eq(other: ProcessBadgeWidget) {
+		return other.label === this.label;
 	}
 	toDOM() {
 		const span = document.createElement("span");
@@ -123,7 +125,7 @@ const highlightField = StateField.define<DecorationSet>({
 		for (const effect of tr.effects) {
 			if (effect.is(addHighlightEffect)) {
 				const specs = effect.value;
-				const decorations: any[] = [];
+				const decorations: Range<Decoration>[] = [];
 
 				// Group labels by line
 				const lineLabels = new Map<number, string[]>();
@@ -377,244 +379,274 @@ const createEditorTheme = (theme: CodeEditorTheme) => {
 	);
 };
 
-const createEditor = ({
-	defaultValue,
-	onValueChange,
-	filePath = "main.alt",
-	theme = "dark",
-	getWorkspace,
-	onNavigate,
-	onWorkspaceChange,
-}: {
-	defaultValue: string | undefined;
-	onValueChange: undefined | ((value: string) => void);
-	filePath?: string;
-	theme?: CodeEditorTheme;
+/** A file shown in the editor. */
+export interface EditorDocument {
+	/** Identifies the undo history: it does not change when the file moves. */
+	id: string;
+	path: string;
+	readOnly: boolean;
+}
+
+export interface HighlightedLine {
+	line: number;
+	label?: string;
+}
+
+interface EditorOptions {
+	theme: CodeEditorTheme;
+	/** Returns the saved content of a file. */
+	load: (document: EditorDocument) => string;
+	/** Called each time the content changes. */
+	save: (document: EditorDocument, content: string) => void;
 	getWorkspace?: LanguageOptions["getWorkspace"];
 	onNavigate?: LanguageOptions["onNavigate"];
 	onWorkspaceChange?: LanguageOptions["onWorkspaceChange"];
-}) => {
-	let currentContent = defaultValue ?? "";
-	let requestedReadOnly = false;
-	const editor = createCodeMirror({
-		value: defaultValue,
-		onValueChange: (value) => {
-			currentContent = value;
-			onValueChange?.(value);
-		},
-	});
+}
 
-	// Store current filename for language detection
-	let currentFileName = filePath;
+/** What is kept of a file while another one is displayed. */
+interface EditorSession {
+	state: EditorState;
+	scroll: StateEffect<unknown>;
+}
 
-	// Create compartments for dynamic extensions
-	const languageCompartment = new Compartment();
-	const readOnlyCompartment = new Compartment();
-	const themeCompartment = new Compartment();
-	const syntaxCompartment = new Compartment();
+const languageCompartment = new Compartment();
+const readOnlyCompartment = new Compartment();
+const themeCompartment = new Compartment();
 
-	const languageOptions = (path: string): LanguageOptions => ({
-		filePath: path,
-		getWorkspace,
-		onNavigate,
-		onWorkspaceChange,
-	});
-	const updateLanguage = (newFileName: string) => {
-		currentFileName = newFileName;
-		const view = editor.editorView();
-		if (!view || !languageCompartment.get(view.state)) return;
-		if (isAlthreadFile(newFileName)) {
-			view.dispatch({
-				effects: languageCompartment.reconfigure(
-					editor_lang(languageOptions(newFileName)),
-				),
-			});
-			return;
-		}
-		// Plain text until the language package is loaded.
-		view.dispatch({ effects: languageCompartment.reconfigure([]) });
-		loadOtherLanguage(newFileName)
+const themeExtension = (theme: CodeEditorTheme): Extension => [
+	createEditorTheme(theme),
+	createCustomSyntaxHighlighting(theme),
+];
+
+/**
+ * An editor for several files. Each file has its own undo history, selection and
+ * scroll position.
+ */
+const createEditor = (options: EditorOptions) => {
+	const [view, setView] = createSignal<EditorView | null>(null);
+	const sessions = new Map<string, EditorSession>();
+	let current: EditorDocument | null = null;
+	let theme = options.theme;
+
+	const createState = (content: string) =>
+		EditorState.create({
+			doc: content,
+			extensions: [
+				basicSetup,
+				keymap.of([
+					indentWithTab,
+					{ key: "Mod-/", run: toggleComment },
+					// Files are saved while typing: do not open the browser's dialog.
+					{ key: "Mod-s", preventDefault: true, run: () => true },
+				]),
+				themeCompartment.of([]),
+				languageCompartment.of([]),
+				readOnlyCompartment.of([]),
+				lintGutter(),
+				highlightField,
+				EditorView.updateListener.of((update) => {
+					if (update.docChanged && current)
+						options.save(current, update.state.doc.toString());
+				}),
+			],
+		});
+
+	/** Remember the state of the displayed file. */
+	const suspend = () => {
+		const editorView = view();
+		if (!editorView || !current) return;
+		sessions.set(current.id, {
+			state: editorView.state,
+			scroll: editorView.scrollSnapshot(),
+		});
+	};
+
+	/** The part to replace to obtain `content`, if any. It keeps the cursor in place. */
+	const replacement = (state: EditorState, content: string) => {
+		const text = state.doc.toString();
+		if (text === content) return undefined;
+		const shortest = Math.min(text.length, content.length);
+		let start = 0;
+		while (start < shortest && text[start] === content[start]) start++;
+		let end = 0;
+		while (
+			end < shortest - start &&
+			text[text.length - 1 - end] === content[content.length - 1 - end]
+		)
+			end++;
+		return {
+			from: start,
+			to: text.length - end,
+			insert: content.slice(start, content.length - end),
+		};
+	};
+
+	const display = (editorView: EditorView, file: EditorDocument) => {
+		const session = sessions.get(file.id);
+		const content = options.load(file);
+		const state = session?.state ?? createState(content);
+		const isAlthread = isAlthreadFile(file.path);
+		editorView.setState(
+			state.update({
+				// The file may have changed elsewhere, e.g. when a symbol is renamed.
+				changes: replacement(state, content),
+				effects: [
+					clearHighlightEffect.of(null),
+					themeCompartment.reconfigure(themeExtension(theme)),
+					readOnlyCompartment.reconfigure(
+						file.readOnly ? EditorState.readOnly.of(true) : [],
+					),
+					languageCompartment.reconfigure(
+						isAlthread
+							? editor_lang({
+									filePath: file.path,
+									getWorkspace: options.getWorkspace,
+									onNavigate: options.onNavigate,
+									onWorkspaceChange: options.onWorkspaceChange,
+								})
+							: [], // Plain text until the language package is loaded.
+					),
+				],
+			}).state,
+		);
+		if (session) editorView.dispatch({ effects: session.scroll });
+		if (isAlthread) return;
+		loadOtherLanguage(file.path)
 			.then((language) => {
-				const current = editor.editorView();
-				if (current && currentFileName === newFileName) {
-					current.dispatch({
-						effects: languageCompartment.reconfigure(language),
-					});
-				}
+				if (current !== file || view() !== editorView) return;
+				editorView.dispatch({
+					effects: languageCompartment.reconfigure(language),
+				});
 			})
 			.catch((error) =>
-				console.warn(`Could not load highlighting for ${newFileName}`, error),
+				console.warn(`Could not load highlighting for ${file.path}`, error),
 			);
 	};
 
-	// Initialize with basic setup and theme
-	editor.createExtension(basicSetup);
-	editor.createExtension(
-		keymap.of([
-			indentWithTab,
-			{ key: "Mod-/", run: toggleComment },
-			{
-				key: "Mod-s",
-				preventDefault: true,
-				run: () => {
-					return true;
-				},
+	/** Display a file, or nothing. The file can be opened before the editor is mounted. */
+	const open = (file: EditorDocument | null) => {
+		if (
+			file &&
+			current?.id === file.id &&
+			current.path === file.path &&
+			current.readOnly === file.readOnly
+		)
+			return;
+		suspend();
+		current = file;
+		const editorView = view();
+		if (editorView && file) display(editorView, file);
+	};
+
+	/** Forget the undo history of the files that are not in `ids`. */
+	const retain = (ids: Set<string>) => {
+		for (const id of sessions.keys()) if (!ids.has(id)) sessions.delete(id);
+	};
+
+	/** Update the displayed file if its saved content changed elsewhere. */
+	const refresh = () => {
+		const editorView = view();
+		if (!editorView || !current) return;
+		const changes = replacement(editorView.state, options.load(current));
+		if (changes) editorView.dispatch({ changes });
+	};
+
+	/** Mount the editor. To be used as the `ref` of its container. */
+	const ref = (container: HTMLElement) => {
+		const editorView = new EditorView({ parent: container });
+		setView(editorView);
+		if (current) display(editorView, current);
+		onCleanup(() => {
+			suspend();
+			editorView.destroy();
+			setView(null);
+		});
+	};
+
+	const highlight = (lines: HighlightedLine[]) => {
+		view()?.dispatch({
+			effects:
+				lines.length > 0
+					? addHighlightEffect.of(lines)
+					: clearHighlightEffect.of(null),
+		});
+	};
+
+	/** Make a line visible, without moving the cursor. */
+	const revealLine = (line: number) => {
+		const editorView = view();
+		if (!editorView || line < 1 || line > editorView.state.doc.lines) return;
+		editorView.dispatch({
+			effects: EditorView.scrollIntoView(editorView.state.doc.line(line).from, {
+				y: "nearest",
+				yMargin: 40,
+			}),
+		});
+	};
+
+	/** Move the cursor to a position. The line and the column start from 1. */
+	const goTo = (line: number, column = 1) => {
+		const editorView = view();
+		if (!editorView) return;
+		const { doc } = editorView.state;
+		const target = doc.line(Math.max(1, Math.min(line, doc.lines)));
+		editorView.dispatch({
+			selection: {
+				anchor: Math.min(target.from + Math.max(0, column - 1), target.to),
 			},
-		]),
-	);
-
-	// Add theme and syntax highlighting
-	editor.createExtension(themeCompartment.of(createEditorTheme(theme)));
-	editor.createExtension(
-		syntaxCompartment.of(createCustomSyntaxHighlighting(theme)),
-	);
-
-	// Add compartments for dynamic extensions
-	editor.createExtension(
-		languageCompartment.of(
-			isAlthreadFile(filePath) ? editor_lang(languageOptions(filePath)) : [],
-		),
-	);
-	editor.createExtension(lintGutter());
-	editor.createExtension(readOnlyCompartment.of([]));
-	editor.createExtension(highlightField);
-
-	// Safe wrapper for editor view operations
-	const safeEditorView = () => {
-		try {
-			return editor.editorView && editor.editorView()
-				? editor.editorView()
-				: null;
-		} catch (e) {
-			console.warn("Editor view not ready:", e);
-			return null;
-		}
+			scrollIntoView: true,
+		});
+		editorView.focus();
 	};
 
-	// Safe content update function
-	const safeUpdateContent = (content: string) => {
-		currentContent = content;
-		const view = safeEditorView();
-		if (view) {
-			try {
-				const update = view.state.update({
-					changes: {
-						from: 0,
-						to: view.state.doc.length,
-						insert: content,
-					},
-				});
-				view.update([update]);
-				return true;
-			} catch (e) {
-				console.warn("Failed to update editor content:", e);
-				return false;
-			}
-		}
-		return false;
+	const setTheme = (next: CodeEditorTheme) => {
+		theme = next;
+		view()?.dispatch({
+			effects: themeCompartment.reconfigure(themeExtension(next)),
+		});
 	};
 
-	// Function to toggle read-only mode
-	const setReadOnly = (isReadOnly: boolean) => {
-		requestedReadOnly = isReadOnly;
-		const view = safeEditorView();
-		if (view) {
-			try {
-				const extension = isReadOnly ? EditorState.readOnly.of(true) : [];
-				view.dispatch({
-					effects: readOnlyCompartment.reconfigure(extension),
-				});
-				return true;
-			} catch (e) {
-				console.warn("Failed to set read-only mode:", e);
-				return false;
-			}
-		}
-		return false;
-	};
-
-	// A file can be selected before Solid mounts the editor. Apply the latest
-	// requested buffer, URI and access mode as soon as its view is available.
-	createEffect(() => {
-		const view = editor.editorView();
-		if (!view) return;
-		safeUpdateContent(currentContent);
-		updateLanguage(currentFileName);
-		setReadOnly(requestedReadOnly);
-	});
-
-	// Function to highlight specific lines
-	const highlightLines = (
-		specs: number[] | { line: number; label?: string }[],
-	) => {
-		const view = safeEditorView();
-		if (view) {
-			try {
-				const formattedSpecs = specs.map((s) =>
-					typeof s === "number" ? { line: s } : s,
-				);
-				view.dispatch({
-					effects: addHighlightEffect.of(formattedSpecs),
-				});
-				return true;
-			} catch (e) {
-				console.warn("Failed to highlight lines:", e);
-				return false;
-			}
-		}
-		return false;
-	};
-
-	// Function to clear line highlights
-	const clearHighlights = () => {
-		const view = safeEditorView();
-		if (view) {
-			try {
-				view.dispatch({
-					effects: clearHighlightEffect.of(null),
-				});
-				return true;
-			} catch (e) {
-				console.warn("Failed to clear highlights:", e);
-				return false;
-			}
-		}
-		return false;
-	};
-
-	const updateTheme = (nextTheme: CodeEditorTheme) => {
-		const view = safeEditorView();
-		if (view) {
-			try {
-				view.dispatch({
-					effects: [
-						themeCompartment.reconfigure(createEditorTheme(nextTheme)),
-						syntaxCompartment.reconfigure(
-							createCustomSyntaxHighlighting(nextTheme),
-						),
-					],
-				});
-				return true;
-			} catch (e) {
-				console.warn("Failed to update editor theme:", e);
-				return false;
-			}
-		}
-		return false;
-	};
-
-	// Return editor with updateLanguage method and safe wrappers
 	return {
-		...editor,
-		updateLanguage,
-		updateTheme,
-		getCurrentFileName: () => currentFileName,
-		safeEditorView,
-		safeUpdateContent,
-		setReadOnly,
-		highlightLines,
-		clearHighlights,
+		ref,
+		open,
+		retain,
+		refresh,
+		highlight,
+		revealLine,
+		goTo,
+		setTheme,
+		content: () => view()?.state.doc.toString() ?? null,
 	};
 };
 
+export type CodeEditor = ReturnType<typeof createEditor>;
+
 export default createEditor;
+
+/** A read-only code sample, without the language service. */
+export const createCodeSample = (
+	container: HTMLElement,
+	code: string,
+	theme: CodeEditorTheme,
+) => {
+	const view = new EditorView({
+		parent: container,
+		state: EditorState.create({
+			doc: code,
+			extensions: [
+				lineNumbers(),
+				highlightSpecialChars(),
+				EditorState.readOnly.of(true),
+				themeCompartment.of(themeExtension(theme)),
+				exampleLanguage,
+			],
+		}),
+	});
+	return {
+		destroy: () => view.destroy(),
+		setTheme: (next: CodeEditorTheme) =>
+			view.dispatch({
+				effects: themeCompartment.reconfigure(themeExtension(next)),
+			}),
+	};
+};

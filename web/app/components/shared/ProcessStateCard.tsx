@@ -1,5 +1,9 @@
 import { For, Show } from "solid-js";
-import type { ChannelState, ProgramState } from "../../types/vm-state";
+import type {
+	ChannelState,
+	ProgramState,
+	SourceLine,
+} from "../../types/vm-state";
 import CallFrameDisplay from "../graph/CallFrameDisplay";
 import "./ProcessStateCard.css";
 import { LiteralDisplay } from "./Literal";
@@ -7,6 +11,7 @@ import { LiteralDisplay } from "./Literal";
 interface ProcessStateCardProps {
 	process: ProgramState;
 	channels: ChannelState[];
+	onOpenLine: (location: SourceLine) => void;
 }
 
 export default function ProcessStateCard(props: ProcessStateCardProps) {
@@ -16,14 +21,23 @@ export default function ProcessStateCard(props: ProcessStateCardProps) {
 				<span class="process-name">{props.process.name}</span>
 				<span class="process-id">PID {props.process.pid}</span>
 				<span class="process-pc">PC {props.process.instruction_pointer}</span>
-				<Show when={props.process.line}>
-					<span class="process-line">Line {props.process.line}</span>
+				<Show when={props.process.location}>
+					{(location) => (
+						<button
+							type="button"
+							class="process-line"
+							title={`Next instruction: open ${location().file}, line ${location().line}`}
+							onClick={() => props.onOpenLine(location())}
+						>
+							Line {location().line}
+						</button>
+					)}
 				</Show>
 			</div>
 			<div class="process-card-body">
 				<CallFrameDisplay
+					program={props.process.name}
 					frames={props.process.frames}
-					fallbackMemory={props.process.memory}
 				/>
 
 				<Show when={props.channels.length > 0}>

@@ -109,7 +109,7 @@ fn patch_atomic_jumps(builder: &mut InstructionBuilderOk) {
     if builder.contains_jump() {
         for idx in builder.break_indexes.get("").unwrap_or(&Vec::new()) {
             if let InstructionType::Break { stop_atomic, .. } =
-                &mut builder.instructions[*idx as usize].control
+                &mut builder.instructions[*idx].control
             {
                 *stop_atomic = true;
             } else {
@@ -118,7 +118,7 @@ fn patch_atomic_jumps(builder: &mut InstructionBuilderOk) {
         }
         for idx in builder.continue_indexes.get("").unwrap_or(&Vec::new()) {
             if let InstructionType::Break { stop_atomic, .. } =
-                &mut builder.instructions[*idx as usize].control
+                &mut builder.instructions[*idx].control
             {
                 *stop_atomic = true;
             } else {

@@ -12,40 +12,6 @@ export interface ExampleInfo {
 
 export const EXAMPLES: ExampleInfo[] = [
 	{
-		fileName: "TP2-communication.alt",
-		title: "TP2-Communication",
-		description: "Example program: TP2-Communication",
-		tags: [
-			"example",
-			"channels",
-			"communication",
-			"programs",
-			"loops",
-			"conditionals",
-			"synchronization",
-			"messaging",
-			"ring",
-		],
-		content:
-			'program proc(id:string) {\n  let value:string;\n  await receive next(o) => value = o;\n\n  loop await receive in(type, i) => {\n    print(id, "received", type, i);\n    if type == "nack" {\n      send up(i);\n      send out("ack", value);\n    } else if type == "ack" {\n      send up(i);\n      await receive next(o) => value = o;\n      send out("ack", value);\n    } else {\n      send out("nack", value);\n    }\n  }\n  print(id, "terminated");\n}\n\nmain {\n  let a = run proc("a");\n  let b = run proc("b");\n\n  channel self.toA (string)> a.next;\n  channel self.toB (string)> b.next;\n\n  channel a.up (string)> self.fromA;\n  channel b.up (string)> self.fromB;\n\n  channel a.out (string,string)> b.in;\n  channel b.out (string,string)> a.in;\n\n  channel self.hackA (string,string)> a.in;\n\n  const hello = ["H", "e", "l", "l", "o", "!"];\n  for c in hello {\n    send toA(c);\n  }\n\n  const bonjour = ["B", "o", "n", "j", "o", "u", "r", "!"];\n  for c in bonjour {\n    send toB(c);\n  }\n\n  print("==== a accepted =======|");\n  print("==== b accepted =======|");\n  loop await first {\n    receive fromA(v) => print("======================", v);\n    receive fromB(v) => print("=========================", v);\n  }\n}',
-	},
-	{
-		fileName: "TP2-election.alt",
-		title: "TP2-Election",
-		description: "Example program: TP2-Election",
-		tags: [
-			"example",
-			"channels",
-			"communication",
-			"programs",
-			"loops",
-			"messaging",
-			"ring",
-		],
-		content:
-			"program node(id:int) {\n  // TODO\n}\nmain {\n  let n = 4; // nombre de processus\n  let procs:list(proc(node));\n  for i in 0..n {\n    let a = run node(i);\n    procs.push(a);\n  }\n\n  // Création des canaux de communication en anneau\n  for i in 0..n {\n    let a = procs.at(i);\n    let b = procs.at((i+1) % n);\n    channel a.out (string, int)> b.in;\n  }\n\n  // on ne peut pas encore creer des channels dont le nom \n  // dépend d'une variable donc on le fait manuellement\n  let a = procs.at(0);\n  channel self.out.a (string)> a.fromMain;\n  let a = procs.at(1);\n  channel self.out.b (string)> a.fromMain;\n  let a = procs.at(2);\n  channel self.out.c (string)> a.fromMain;\n  let a = procs.at(3);\n  channel self.out.d (string)> a.fromMain;\n\n  // Initialisation de l'élection\n  send out.*(\"candidat\");\n}",
-	},
-	{
 		fileName: "coffee_machine.alt",
 		title: "Coffee Machine",
 		description: "Example program: Coffee Machine",
@@ -104,9 +70,9 @@ export const EXAMPLES: ExampleInfo[] = [
 		fileName: "list-of-list.alt",
 		title: "List-Of-List",
 		description: "Example program: List-Of-List",
-		tags: ["example", "loops"],
+		tags: ["example", "shared", "concurrency", "loops"],
 		content:
-			'main {\n  let s: list(list(int));\n  for i in 0..10 {\n    let a : list(int);\n    for j in 0..i+1 {\n      a.push(j);\n    }\n    s.push(a);\n  }\n\n  for i in s {\n    print(i);\n    for j in i {\n      print(j);\n    }\n  }\n\n  let v = s.at(3);\n  let v = v.at(1);\n  print("=========");\n  print(v);\n}',
+			'shared {\n  let N = 8;\n  let Global = 1..9;\n  let Global2 = [1..3, 1..7, Global];\n}\n\nmain {\n  let s: list(list(int));\n  for i in 0..Global2.at(2).at(6) {\n    s.push(1..i+1);\n  }\n\n  for i in s {\n    print(i);\n    for j in i {\n      print(j);\n    }\n  }\n\n  let v = s.at(3);\n  let v = v.at(1);\n  print("=========");\n  print(v);\n}',
 	},
 	{
 		fileName: "loop-sum.alt",
@@ -121,7 +87,7 @@ export const EXAMPLES: ExampleInfo[] = [
 			"conditionals",
 		],
 		content:
-			"shared {\n  let Sum = 0;\n}\n\nprogram A(my_id: int) {\n  loop {\n    Sum = Sum + 1;\n    Sum = Sum - 1;\n  }\n}\n\ncheck {\n  always if Sum == 2 { eventually Sum == 1 };\n}\n\nmain {\n  let n = 2;\n  let a:list(proc(A));\n  for i in 0..n {\n    let p = run A(i);\n  }\n}",
+			"shared {\n  let Sum = 0;\n}\n\nprogram A(my_id: int) {\n  loop {\n    @ Sum = Sum + 1;\n    @ Sum = Sum - 1;\n  }\n}\n\ncheck {\n  always if Sum == 2 { eventually Sum == 1 };\n}\n\nmain {\n  let n = 2;\n  let a:list(proc(A));\n  for i in 0..n {\n    let p = run A(i);\n  }\n}",
 	},
 	{
 		fileName: "ltl-always-eventually-fail.alt",
@@ -349,6 +315,7 @@ export const EXAMPLES: ExampleInfo[] = [
 			"example",
 			"shared",
 			"concurrency",
+			"atomic",
 			"channels",
 			"communication",
 			"programs",
@@ -357,7 +324,7 @@ export const EXAMPLES: ExampleInfo[] = [
 			"messaging",
 		],
 		content:
-			'shared {\n  let Done = false;\n  let Leader = 0;\n}\n\nprogram A(my_id: int) {\n\n  let leader_id = my_id;\n\n  send out(my_id);\n\n  loop atomic await receive in (x) => {\n    print("receive", x);\n    if x > leader_id {\n      leader_id = x;\n      send out(x);\n    } else {\n      if x == leader_id {\n        print("finished");\n        send out(x);\n        break;\n      }\n    }\n  }\n  \n  if my_id == leader_id {\n    print("I AM THE LEADER!!!");\n    @ {\n        Done = true;\n        Leader = Leader + 1;\n    }\n  }\n}\n\nalways {\n  !Done || (Leader == 1);\n}\n\nmain {\n  let a = run A(1);\n  let b = run A(2);\n\n  channel a.out (int)> b.in;\n  channel b.out (int)> a.in;\n\n  print("DONE");\n}',
+			'shared {\n  let Done = false;\n  let Leader = 0;\n}\n\nprogram A(my_id: int) {\n\n  let leader_id = my_id;\n\n  send out(my_id);\n\n  loop atomic await receive in (x) => {\n    print("receive", x);\n    if x > leader_id {\n      leader_id = x;\n      send out(x);\n    } else {\n      if x == leader_id {\n        print("finished");\n        send out(x);\n        break;\n      }\n    }\n  }\n  \n  if my_id == leader_id {\n    print("I AM THE LEADER!!!");\n    atomic {\n        Done = true;\n        Leader = Leader + 1;\n    }\n  }\n}\n\nalways {\n  !Done || (Leader == 1);\n}\n\nmain {\n  let a = run A(1);\n  let b = run A(2);\n\n  channel a.out (int)> b.in;\n  channel b.out (int)> a.in;\n\n  print("DONE");\n}',
 	},
 	{
 		fileName: "shared-list.alt",
@@ -382,7 +349,7 @@ export const EXAMPLES: ExampleInfo[] = [
 			"messaging",
 		],
 		content:
-			'shared {\n  let A: bool = false;\n  let B: bool = true;\n  let Done = 0;\n}\n\nprogram A() {\n  print("starting A");\n  @ {\n    A = false;\n    B = true;\n  }\n  Done = Done + 1;\n  send out(42,true);\n}\n\nprogram B() {\n  print("starting B");\n  @ {\n    A = true;\n    B = false;\n  }\n  Done = Done + 1;\n}\n\nalways {\n  A || B;\n}\n\nmain {\n  let a = run A();\n  run B();\n  await Done == 2;\n\n  channel a.out (int, bool)> self.in;\n\n  await receive in(x,y);\n  print("Receive", x, y);\n  print("DONE");\n}',
+			'shared {\n  let A: bool = false;\n  let B: bool = true;\n  let Done = 0;\n}\n\nprogram A() {\n  print("starting A");\n  @ {\n    A = false;\n    B = true;\n  }\n  @ { Done = Done + 1; }\n  send out(42,true);\n}\n\nprogram B() {\n  print("starting B");\n  @ {\n    A = true;\n    B = false;\n  }\n  @ { Done = Done + 1; }\n}\n\nalways {\n  A || B;\n}\n\nmain {\n  let a = run A();\n  run B();\n  await Done == 2;\n\n  channel a.out (int, bool)> self.in;\n\n  await receive in(x,y);\n  print("Receive", x, y);\n  print("DONE");\n}',
 	},
 	{
 		fileName: "test-break.alt",
@@ -429,10 +396,9 @@ export const EXAMPLES: ExampleInfo[] = [
 			"loops",
 			"synchronization",
 			"messaging",
-			"math",
 		],
 		content:
-			'main {\n    let n = 6;\n    let p: list(proc(A));\n    for i in 0..n {\n        let pid = run A(i);\n        p.push(pid);\n    }\n    \n    //not yet supported\n    //let p = [run A(i) for i in 0..10];\n\n    for i in 0..(n-1) {\n        let n = p.len();\n        let at_i = p.at(i);\n        let at_i2 = p.at((i+1)%n);\n        print(at_i, "->", at_i2);\n        channel at_i.out (int)> at_i2.in;\n    }\n\n    let first = p.at(0);\n    channel self.out (int)> first.in;\n    let n = p.len();\n    let last = p.at(n-1);\n    channel last.out (int)> self.in;\n\n    send out(0);\n\n    await receive in(i);\n    print("FINAL Received: ", i);\n}\n\n\nprogram A(id:int) {\n    print("Hello from A");\n    await receive in (i);\n    id += i;\n    print("Received", i, " new value is ", id);\n    \n    send out(id);\n}',
+			'main {\n    let n = 6;\n    let p: list(proc(A));\n    for i in 0..n {\n        let pid = run A(i);\n        p.push(pid);\n    }\n    \n    //not yet supported\n    //let p = [run A(i) for i in 0..10];\n\n    for i in 0..(n-1) {\n        let n = p.len();\n        let at_i = p.at(i);\n        let at_i2 = p.at((i+1)%n);\n        print(at_i, "->", at_i2);\n        channel at_i.out (int)> at_i2.in;\n    }\n\n    let first = p.at(0);\n    channel self.out (int)> first.in;\n    let n = p.len();\n    let last = p.at(n-1);\n    channel last.out (int)> self.in;\n\n    send out(0);\n\n    await receive in(i);\n    print("FINAL Received: ", i);\n}\n\n\nprogram A(id:int) {\n    print("Hello from A");\n    await receive in (i);\n    id = id + i;\n    print("Received", i, " new value is ", id);\n    \n    send out(id);\n}',
 	},
 	{
 		fileName: "test-reaches-simple.alt",
@@ -466,6 +432,22 @@ export const EXAMPLES: ExampleInfo[] = [
 		tags: ["example", "shared", "concurrency", "programs", "conditionals"],
 		content:
 			"shared {\n    // 0: Green, 1: Yellow, 2: Red\n    let Ns_state = 0;\n    let Ew_state = 2;\n}\n\nprogram TrafficController() {\n    loop {\n        // NS is Green, EW is Red\n        // Transition NS to Yellow\n        Ns_state = 1;\n        \n        // Transition NS to Red\n        Ns_state = 2;\n        \n        // Transition EW to Green\n        Ew_state = 0;\n        \n        // Transition EW to Yellow\n        Ew_state = 1;\n        \n        // Transition EW to Red\n        Ew_state = 2;\n        \n        // Transition NS to Green\n        Ns_state = 0;\n    }\n}\n\ncheck {\n    // Safety: Cannot have both lights passing (Green or Yellow) at the same time\n    // Passing means state < 2 (0 or 1)\n    always ( (Ns_state == 2) || (Ew_state == 2) );\n}\n\ncheck {\n    // Liveness: If NS is Red, it eventually becomes Green\n    always ( if (Ns_state == 2) { eventually (Ns_state == 0) } );\n}\n\ncheck {\n    // Liveness: If EW is Red, it eventually becomes Green\n    always ( if (Ew_state == 2) { eventually (Ew_state == 0) } );\n}\n\nmain {\n    run TrafficController();\n}",
+	},
+	{
+		fileName: "tuple.alt",
+		title: "Tuple",
+		description: "Example program: Tuple",
+		tags: [
+			"example",
+			"shared",
+			"concurrency",
+			"programs",
+			"functions",
+			"conditionals",
+			"ring",
+		],
+		content:
+			'//Tuple can be used in global\nshared {\n  const Default_tuple = (0,"zero",0.0);\n  let Tuple = Default_tuple; \n  let Tuple_of_proc : tuple(proc(A),proc(A),proc(A));\n\n  let P :proc(A);\n}\n  \ncheck {\n\n  eventually (Tuple_of_proc.0().reaches(end)\n    && Tuple_of_proc.1().reaches(end)\n    && Tuple_of_proc.2().reaches(end)\n    );\n    \n  always (if \n    (Tuple_of_proc.0().reaches(end)\n    || Tuple_of_proc.1().reaches(end)\n    || Tuple_of_proc.2().reaches(end)\n    )\n    {\n      Tuple != Default_tuple;\n    }\n    );\n}\n\n\nprogram A(id : int)\n{\n  Tuple.set0( Tuple.0()+1);\n  if (id == 1)\n  {\n    Tuple.set1("one");\n  }\n  if (id == 2)\n  {\n    Tuple.set1("two");\n  }\n  if (id == 3)\n  {\n    Tuple.set1("three");\n  }\n  Tuple.set2( Tuple.2()+1.0 );\n  print("id : ",id," -> ",Tuple);\n}\n\n\n//how to return tuple type in a function\nfn init() -> tuple(int,string,float)\n{\n  return (1,"2",3.0);\n}\n\n\n\n\nmain {\n  let i = init();\n\n  let copyi = i;\n\n  //change value of tuple\n\n  let first = i.0();\n  copyi.set0( first*2 );\n\n  copyi.set1("Hello");\n\n  copyi.set2( i.2() * 2.0 );\n\n\n  // initialisation of tuple with default value\n\n  let otherinit : tuple(int,string,float);\n\n\n  // initalisation of multiple variable at the same type\n\n  //with default value : a = 0 , b = "" , c = 0\n  let (a,b,c) : tuple(int,string,float);\n\n  //with value d = 9 , e = "World" , f = 10\n  let (d,e,f) : tuple(int,string,float) = (9,"World",10.0);\n\n\n  //compare tuple only work if the tuple are of the same type, if they are not, the program will not compile\n  let t = (a,b,c);\n  let equal = ( otherinit == t );\n\n  let not_equal = ( copyi != i );\n\n \n\n  let megatuple =((i,copyi),equal,not_equal,otherinit != t,(((a,b,c),(d,e,f)),(12,(otherinit,"!"))),"fin");\n\n  // Initiate variable from a tuple but with _ to ignore some value or entire tuple\n\n  let ((_,(_,hello,_)),_,_,_,((_,(_,world,_)),(_,(_,inter))),_) = megatuple;\n\n  let message = (hello,world,inter);\n\n  print("from megatuple : ",megatuple);\n  \n  print("to : ",message);\n\n  print("modification of a global tuple : ",Tuple);\n  let a1 = run A(1);\n  let a2 = run A(2);\n  let a3 = run A(3);\n  \n  Tuple_of_proc = (a1,a2,a3);\n}',
 	},
 ];
 

@@ -1,8 +1,6 @@
-use std::collections::HashMap;
 use crate::{
     analysis::control_flow_graph::ControlFlowGraph,
     ast::{
-        Ast,
         block::Block,
         node::Node,
         statement::{
@@ -12,10 +10,12 @@ use crate::{
             Statement,
         },
         token::{datatype::DataType, tuple_identifier::Lvalue},
+        Ast,
     },
     compiler::{CompilerState, Variable},
     error::{AlthreadError, AlthreadResult, ErrorType},
 };
+use std::collections::HashMap;
 
 fn known_channel_types_for_receive(
     receive: &crate::ast::statement::receive::ReceiveStatement,
@@ -233,7 +233,7 @@ impl Ast {
         state: &mut CompilerState,
         var_to_program: &mut HashMap<String, String>,
     ) -> AlthreadResult<()> {
-        for (_, (args, program_block, _)) in &self.process_blocks {
+        for (args, program_block, _) in self.process_blocks.values() {
             let stack_len = state.program_stack.len();
             let depth = state.current_stack_depth;
             state.current_stack_depth += 1;
@@ -258,7 +258,7 @@ impl Ast {
             state.current_stack_depth = depth;
         }
 
-        for (_, (args, _, function_block, _)) in &self.function_blocks {
+        for (args, _, function_block, _) in self.function_blocks.values() {
             let stack_len = state.program_stack.len();
             let depth = state.current_stack_depth;
             state.current_stack_depth += 1;

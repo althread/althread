@@ -4,7 +4,7 @@
 }
 
 /* Base surface colors */
-.app-shell[data-theme="light"] .sidebar,
+.app-shell[data-theme="light"] .sidebar-content,
 .app-shell[data-theme="light"] .sidebar-tabs,
 .app-shell[data-theme="light"] .file-explorer,
 .app-shell[data-theme="light"] .file-tabs-container,
@@ -15,8 +15,7 @@
 .app-shell[data-theme="light"] .inspector-header,
 .app-shell[data-theme="light"] .right-panel-tabs,
 .app-shell[data-theme="light"] .vm-state-inspector,
-.app-shell[data-theme="light"] .section,
-.app-shell[data-theme="light"] .metadata-display {
+.app-shell[data-theme="light"] .section {
 	background-color: var(--app-surface);
 	color: var(--app-text-muted);
 }
@@ -33,8 +32,7 @@
 .app-shell[data-theme="light"] .panel-header,
 .app-shell[data-theme="light"] .panel-tabs,
 .app-shell[data-theme="light"] .right-panel-tabs,
-.app-shell[data-theme="light"] .inspector-header,
-.app-shell[data-theme="light"] .popup-tabs {
+.app-shell[data-theme="light"] .inspector-header {
 	border-color: var(--app-border);
 }
 
@@ -62,9 +60,7 @@
 }
 
 /* Hover states for collapsible elements */
-.app-shell[data-theme="light"] .sidebar.collapsed .sidebar-tab:hover::after,
-.app-shell[data-theme="light"]
-	.file-explorer-actions
+.app-shell[data-theme="light"] .file-explorer-actions
 	.header-action-btn:hover::after {
 	background: var(--app-tooltip-bg);
 	color: var(--app-tooltip-text);
@@ -126,7 +122,6 @@
 .app-shell[data-theme="light"] .file.active,
 .app-shell[data-theme="light"] .section,
 .app-shell[data-theme="light"] .section-body,
-.app-shell[data-theme="light"] .metadata-display,
 .app-shell[data-theme="light"] .control-button,
 .app-shell[data-theme="light"] .search-clear-btn,
 .app-shell[data-theme="light"] .search-input,
@@ -173,8 +168,7 @@
 .app-shell[data-theme="light"] .empty-val,
 .app-shell[data-theme="light"] .loading-spinner,
 .app-shell[data-theme="light"] .init-project-section p,
-.app-shell[data-theme="light"] .search-result-description,
-.app-shell[data-theme="light"] .metadata-display > div > span {
+.app-shell[data-theme="light"] .search-result-description {
 	color: var(--app-text-soft);
 }
 

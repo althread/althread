@@ -145,7 +145,7 @@ impl fmt::Display for InstructionType {
                 unstack_len
             )?,
             Self::GlobalReads { variables, .. } => {
-                write!(f, "global_read {}", variables.join(","))?
+                write!(f, "global_read {}", variables.join(","))?;
             }
             Self::GlobalAssignment {
                 identifier,
@@ -164,7 +164,7 @@ impl fmt::Display for InstructionType {
             Self::Jump(a) => write!(f, "jump {}", a)?,
             Self::Unstack { unstack_len } => write!(f, "unstack {}", unstack_len)?,
             Self::DestructureTuple { tuple_offset } => {
-                write!(f, "destructure tuple at stack offset {}", tuple_offset)?
+                write!(f, "destructure tuple at stack offset {}", tuple_offset)?;
             }
             Self::RunCall { name, .. } => write!(f, "run {}()", name)?,
             Self::Break { unstack_len, .. } => write!(f, "break (unstack {})", unstack_len)?,
@@ -192,7 +192,7 @@ impl fmt::Display for InstructionType {
                         } else {
                             "tuple"
                         }
-                    )?
+                    )?;
                 } else {
                     write!(
                         f,
@@ -206,15 +206,15 @@ impl fmt::Display for InstructionType {
                         } else {
                             "tuple"
                         }
-                    )?
+                    )?;
                 }
             }
             Self::Return { has_value } => {
-                write!(f, "return {:?}", if *has_value { "value" } else { "void" })?
+                write!(f, "return {:?}", if *has_value { "value" } else { "void" })?;
             }
             Self::Exit => write!(f, "exit")?, //TODO check again ???
             Self::Declaration { unstack_len } => {
-                write!(f, "declare var with value (unstack {})", unstack_len)?
+                write!(f, "declare var with value (unstack {})", unstack_len)?;
             }
             Self::CreateListFromStack {
                 element_count,
@@ -235,10 +235,9 @@ impl fmt::Display for InstructionType {
                 if *start_atomic {
                     write!(f, " atomic")?;
                 }
-                ()
             }
             Self::Wait { jump, unstack_len } => {
-                write!(f, "await {} (unstack {})", jump, unstack_len)?
+                write!(f, "await {} (unstack {})", jump, unstack_len)?;
             }
             Self::Send {
                 channel_name,
@@ -272,7 +271,6 @@ impl fmt::Display for InstructionType {
                         receiver_pid.unwrap().to_string()
                     },
                 )?;
-                ()
             }
             Self::AtomicStart => write!(f, "atomic start")?,
             Self::AtomicEnd => write!(f, "atomic end")?,
@@ -346,11 +344,7 @@ impl InstructionType {
     }
 
     pub fn is_atomic_start(&self) -> bool {
-        match self {
-            Self::AtomicStart => true,
-            Self::WaitStart { .. } => true,
-            _ => false,
-        }
+        matches!(self, Self::AtomicStart | Self::WaitStart { .. })
     }
     pub fn is_atomic_end(&self) -> bool {
         match self {
@@ -376,19 +370,15 @@ impl Instruction {
         self.control.is_atomic_end()
     }
     pub fn is_end(&self) -> bool {
-        match self.control {
-            InstructionType::EndProgram => true,
-            _ => false,
-        }
+        matches!(self.control, InstructionType::EndProgram)
     }
 }
 
 impl fmt::Display for Instruction {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        match &self.pos {
-            Some(pos) => write!(f, "{}", pos.line())?,
-            None => {}
-        };
+        if let Some(pos) = &self.pos {
+            write!(f, "{}", pos.line())?;
+        }
         write!(f, ": {}", self.control)?;
         Ok(())
     }
@@ -406,7 +396,7 @@ pub struct ProgramCode {
 impl fmt::Display for ProgramCode {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         writeln!(f, "{}", self.name)?;
-        for i in self.instructions.iter() {
+        for i in &self.instructions {
             writeln!(f, "  - {}", i.control)?;
         }
         Ok(())

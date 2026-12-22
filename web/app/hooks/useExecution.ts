@@ -1,44 +1,49 @@
 /**
  * Execution controller.
  *
- * Owns every piece of state produced by "Run", "Check" and the step-by-step
- * (interactive) mode, so that the UI components only have to render it.
+ * Owns the result of "Run", "Check" and "Step", so that the components only have
+ * to render it. The three actions give a trace: an initial state and steps. The
+ * cursor selects one of its states, and every view shows the execution at the
+ * cursor.
  */
 
 import { type FormattedError, formatAlthreadError } from "@utils/error";
-import { getFileContentFromVirtualFS } from "@utils/fileSystemUtils";
 import {
-	buildGraphFromNodes,
-	MAX_VISIBLE_GRAPH_NODES,
-} from "@utils/graphBuilders";
-import { workerClient } from "@utils/workerClient";
-import { batch, createSignal } from "solid-js";
-import {
-	execute_interactive_step,
-	start_interactive_session,
-} from "../../pkg/althread_web";
+	contentVersion,
+	loadFileContent,
+	loadSetting,
+	STORAGE_KEYS,
+	saveSetting,
+} from "@utils/storage";
+import { Cancelled, workerClient } from "@utils/workerClient";
+import { batch, createEffect, createMemo, createSignal, on } from "solid-js";
 import type {
+	BlockedProcess,
+	CheckedProperty,
 	CheckResult,
-	GraphBuildResult,
 	GraphNode,
 	MessageFlowEvent,
-	NextStateOption,
 	RunResult,
+	RuntimeErrorInfo,
+	SourceLine,
+	StepStatus,
+	TraceStep,
 	VMState,
-	VMStateSelection,
 } from "../types/vm-state";
+import type { CheckOptions, Program, Progress } from "../workers/protocol";
 
-export const WEB_CHECK_MAX_STATES = 10_000;
-export const WEB_RUN_MAX_STEPS = 1_000;
+export const MAX_RUN_STEPS = 1_000;
+export const DEFAULT_MAX_STATES = 100_000;
+/** Above, the graph may not fit in the memory of a browser tab. */
+export const LARGEST_MAX_STATES = 1_000_000;
 
-export type ExecutionMode = "none" | "run" | "check" | "interactive";
-export type ExecutionAction = "run" | "check" | "interactive";
+export type ExecutionAction = "run" | "check" | "step";
 export type ResultTab =
 	| "step"
 	| "console"
 	| "execution"
-	| "msg_flow"
-	| "vm_states";
+	| "messages"
+	| "states";
 
 export type StatusTone = "neutral" | "busy" | "success" | "warning" | "error";
 
@@ -49,608 +54,589 @@ export interface ExecutionStatus {
 	detail?: string;
 }
 
-export interface ExecutionContext {
-	source: string;
+/** The state shown by the inspector. */
+export interface InspectedState {
+	title: string;
+	subtitle?: string;
+	state: VMState;
+}
+
+/** The files a result was computed from. */
+interface Origin {
 	filePath: string;
-	virtualFS: Record<string, string>;
+	sources: Record<string, string>;
 }
 
 interface ExecutionDeps {
-	/** Returns what is needed to execute the active file, or null if nothing can be executed. */
-	getContext: () => ExecutionContext | null;
+	/** Returns the program of the active file, or null if it is not executable. */
+	getProgram: () => Program | null;
 }
-
-const EMPTY_GRAPH: GraphBuildResult = { nodes: [], edges: [] };
-
-const isDeadlockError = (error: any) =>
-	typeof error?.message === "string" &&
-	error.message.toLowerCase().includes("deadlock");
-
-const appendNotice = (text: string, notice: string) => {
-	const trimmed = text.trimEnd();
-	return trimmed.length > 0 ? `${trimmed}\n\n${notice}` : notice;
-};
 
 const plural = (n: number, word: string) =>
 	`${n.toLocaleString()} ${word}${n === 1 ? "" : "s"}`;
 
-/** The last line of an Althread error is "Message: ...", which is the most useful summary. */
-const summarizeError = (error: any): string | undefined => {
-	const message = typeof error?.message === "string" ? error.message : "";
-	const location =
-		error?.pos?.line !== undefined
-			? ` (${error.pos.file_path ? `${error.pos.file_path}:` : "line "}${error.pos.line})`
-			: "";
-	return message ? `${message}${location}` : undefined;
+const describeTime = (ms: number) =>
+	ms < 1000
+		? `${Math.max(1, Math.round(ms))} ms`
+		: `${(ms / 1000).toFixed(1)} s`;
+
+/** The files of a program, with their content when it was executed. */
+const originOf = (program: Program, files: string[]): Origin => ({
+	filePath: program.filePath,
+	sources: Object.fromEntries(
+		[program.filePath, ...files].map((path) => [
+			path,
+			path === program.filePath ? program.source : (program.files[path] ?? ""),
+		]),
+	),
+});
+
+const verifiedTitle = (properties: CheckedProperty[]) => {
+	if (properties.length === 0) return "Every state was explored";
+	if (properties.every(({ kind }) => kind === "deadlock")) return "No deadlock";
+	return "All the properties hold";
+};
+
+const violationTitle = (property: CheckedProperty | undefined) => {
+	switch (property?.kind) {
+		case "deadlock":
+			return "Deadlock found";
+		case "invariant":
+			return "Invariant violated";
+		default:
+			return "Property violated";
+	}
 };
 
 export function createExecutionController(deps: ExecutionDeps) {
-	// ---- General state -------------------------------------------------------
-	const [mode, setMode] = createSignal<ExecutionMode>("none");
+	// ---- What was executed -------------------------------------------------
+
+	/** The action whose result is displayed. */
+	const [mode, setMode] = createSignal<ExecutionAction | null>(null);
 	const [busy, setBusy] = createSignal<ExecutionAction | null>(null);
-	const [status, setStatus] = createSignal<ExecutionStatus | null>(null);
-	const [activeTab, setActiveTab] = createSignal<ResultTab>("console");
-
-	// ---- Outputs shared by run and interactive modes ------------------------
-	const [stdout, setStdout] = createSignal("");
-	const [stdoutWarning, setStdoutWarning] = createSignal<string | null>(null);
-	const [executionOutput, setExecutionOutput] = createSignal("");
-	const [executionError, setExecutionError] = createSignal(false);
-	const [structuredError, setStructuredError] =
-		createSignal<FormattedError | null>(null);
-	const [messageFlow, setMessageFlow] = createSignal<MessageFlowEvent[]>([]);
-
-	// ---- Linear trace (run, counterexample replay, interactive) ------------
-	const [traceNodes, setTraceNodes] = createSignal<GraphNode[]>([]);
-	const [traceGraph, setTraceGraph] =
-		createSignal<GraphBuildResult>(EMPTY_GRAPH);
-	const [stepLines, setStepLines] = createSignal<number[][]>([]);
-
-	// ---- Model checking ------------------------------------------------------
-	const [checkGraph, setCheckGraph] =
-		createSignal<GraphBuildResult>(EMPTY_GRAPH);
-	const [checkStateCount, setCheckStateCount] = createSignal(0);
-	const [counterexample, setCounterexample] = createSignal<GraphNode[]>([]);
-	const [counterexampleStdout, setCounterexampleStdout] = createSignal<
-		string[]
-	>([]);
-	const [counterexampleDebug, setCounterexampleDebug] = createSignal("");
-	const [counterexampleMessageFlow, setCounterexampleMessageFlow] =
-		createSignal<MessageFlowEvent[]>([]);
-
-	// ---- Interactive mode ----------------------------------------------------
-	const [choices, setChoices] = createSignal<NextStateOption[]>([]);
-	const [history, setHistory] = createSignal<number[]>([]);
-	const [interactiveFinished, setInteractiveFinished] = createSignal(false);
-	const [interactiveDeadlock, setInteractiveDeadlock] = createSignal(false);
-	/** Source snapshot the interactive session was started with. */
-	let interactiveContext: ExecutionContext | null = null;
-
-	// ---- Selection in the state graph ---------------------------------------
-	const [selectedVM, setSelectedVM] = createSignal<VMStateSelection | null>(
+	const [progress, setProgress] = createSignal<Progress | null>(null);
+	const [finalStatus, setFinalStatus] = createSignal<ExecutionStatus | null>(
 		null,
 	);
+	const [origin, setOrigin] = createSignal<Origin | null>(null);
+	const [error, setError] = createSignal<FormattedError | null>(null);
+	const [activeTab, setActiveTab] = createSignal<ResultTab>("console");
 
-	const formatError = (error: any, fallbackPath = ""): FormattedError => {
-		const ctx = deps.getContext();
-		const path = error?.pos?.file_path || fallbackPath;
-		return formatAlthreadError(
-			error,
-			ctx ? getFileContentFromVirtualFS(ctx.virtualFS, path) : undefined,
+	const [checkOptions, storeCheckOptions] = createSignal<CheckOptions>(
+		loadSetting(STORAGE_KEYS.CHECK_OPTIONS, {
+			maxStates: DEFAULT_MAX_STATES,
+			deadlocks: true,
+		}),
+	);
+	const setCheckOptions = (options: Partial<CheckOptions>) => {
+		const next = { ...checkOptions(), ...options };
+		storeCheckOptions(next);
+		saveSetting(STORAGE_KEYS.CHECK_OPTIONS, next);
+	};
+
+	/** The files of the result that changed since. */
+	const changedFiles = createMemo(
+		() => {
+			contentVersion();
+			return Object.entries(origin()?.sources ?? {})
+				.filter(([path, source]) => loadFileContent(path) !== source)
+				.map(([path]) => path);
+		},
+		[] as string[],
+		// This is computed each time a key is pressed in the editor.
+		{ equals: (a, b) => a.join("\n") === b.join("\n") },
+	);
+
+	// ---- The trace ---------------------------------------------------------
+
+	const [initial, setInitial] = createSignal<VMState | null>(null);
+	const [steps, setSteps] = createSignal<TraceStep[]>([]);
+	/** The number of steps executed in the displayed state. */
+	const [cursor, setCursor] = createSignal(0);
+	const [blocked, setBlocked] = createSignal<BlockedProcess[]>([]);
+
+	const messages = createMemo<MessageFlowEvent[]>(() =>
+		steps().flatMap((step) => step.messages),
+	);
+	const currentStep = (): TraceStep | undefined => steps()[cursor() - 1];
+
+	/** The program of each process of the trace, by process identifier. */
+	const processNames = createMemo(() => {
+		const names = new Map<number, string>();
+		// The last state is not enough: `exit()` removes the processes.
+		for (const state of [initial(), ...steps().map((step) => step.state)])
+			for (const process of state?.locals ?? [])
+				names.set(process.pid, process.name);
+		return names;
+	});
+
+	// ---- The state graph ---------------------------------------------------
+
+	const [checked, setChecked] = createSignal<CheckResult | null>(null);
+	/** The states of the graph that are displayed. */
+	const [graphNodes, setGraphNodes] = createSignal<GraphNode[]>([]);
+	/** A state picked in the graph, that is not on the counterexample. */
+	const [pickedState, setPickedState] = createSignal<number | null>(null);
+
+	/** The state of the graph that is inspected. */
+	const selectedState = createMemo(() => {
+		const result = checked();
+		if (!result) return null;
+		return pickedState() ?? result.path[cursor()] ?? null;
+	});
+
+	const nodesById = createMemo(
+		() => new Map(graphNodes().map((node) => [node.id, node])),
+	);
+
+	/** The successors of a state that are not displayed. */
+	const hiddenSuccessors = (state: number): number[] => {
+		const nodes = nodesById();
+		const successors = nodes.get(state)?.successors ?? [];
+		return [...new Set(successors.map((successor) => successor.to))].filter(
+			(successor) => !nodes.has(successor),
 		);
 	};
 
-	const loadTrace = (nodes: GraphNode[], lines: number[][]) => {
-		setTraceNodes(nodes);
-		setStepLines(lines);
-		setTraceGraph(
-			buildGraphFromNodes(nodes, {
-				mode: "run",
-				stepLines: lines,
-			}),
-		);
+	/** Display more states of the graph. */
+	const showStates = async (states: number[]) => {
+		const result = checked();
+		const missing = states.filter((state) => !nodesById().has(state));
+		if (!result || missing.length === 0) return;
+		try {
+			const nodes = await workerClient.states(missing);
+			if (checked() !== result) return;
+			const known = nodesById();
+			setGraphNodes([
+				...graphNodes(),
+				...nodes.filter((node) => !known.has(node.id)),
+			]);
+		} catch (e) {
+			if (!(e instanceof Cancelled))
+				console.error("Cannot display more states:", e);
+		}
 	};
 
-	const clearOutputs = () => {
-		setStdout("");
-		setStdoutWarning(null);
-		setExecutionOutput("");
-		setExecutionError(false);
-		setStructuredError(null);
-		setMessageFlow([]);
-		setSelectedVM(null);
-		loadTrace([], []);
-	};
+	// The counterexample of a large graph can be longer than what is displayed.
+	createEffect(
+		on(selectedState, (state) => {
+			if (state !== null) showStates([state]);
+		}),
+	);
 
-	const clearInteractive = () => {
-		interactiveContext = null;
-		setChoices([]);
-		setHistory([]);
-		setInteractiveFinished(false);
-		setInteractiveDeadlock(false);
-	};
+	const inspected = createMemo<InspectedState | null>(() => {
+		const picked = pickedState();
+		if (picked !== null) {
+			const node = nodesById().get(picked);
+			return node
+				? {
+						title: `State ${node.id}`,
+						subtitle: `depth ${node.level}`,
+						state: node.state,
+					}
+				: null;
+		}
+		const state = currentStep()?.state ?? initial();
+		if (!state) return null;
+		return cursor() === 0
+			? { title: "Initial state", state }
+			: { title: `After step ${cursor()}`, state };
+	});
 
-	const showError = (error: any, fallbackPath = "") => {
-		const info = formatError(error, fallbackPath);
+	// ---- Step-by-step execution --------------------------------------------
+
+	const [stepStatus, setStepStatus] = createSignal<StepStatus | null>(null);
+	/** True while the worker executes or undoes a step. */
+	let stepPending = false;
+
+	// ---- Status ------------------------------------------------------------
+
+	const status = createMemo<ExecutionStatus | null>(() => {
+		switch (busy()) {
+			case "run":
+				return { tone: "busy", icon: "loading", title: "Running…" };
+			case "step":
+				return { tone: "busy", icon: "loading", title: "Starting…" };
+			case "check": {
+				const current = progress();
+				return {
+					tone: "busy",
+					icon: "loading",
+					title: "Exploring the reachable states…",
+					detail: current
+						? `${plural(current.states, "state")} found, ${current.pending.toLocaleString()} left to explore · depth ${current.depth}`
+						: `Up to ${plural(checkOptions().maxStates, "state")}.`,
+				};
+			}
+			default:
+				return finalStatus();
+		}
+	});
+
+	// ---- Transitions -------------------------------------------------------
+
+	const clear = () =>
 		batch(() => {
-			setStructuredError(info);
-			setExecutionOutput(info.message);
-			setExecutionError(true);
-			setStatus({
+			setMode(null);
+			setProgress(null);
+			setFinalStatus(null);
+			setOrigin(null);
+			setError(null);
+			setInitial(null);
+			setSteps([]);
+			setCursor(0);
+			setBlocked([]);
+			setChecked(null);
+			setGraphNodes([]);
+			setPickedState(null);
+			setStepStatus(null);
+		});
+
+	const reset = () => {
+		clear();
+		setActiveTab("console");
+	};
+
+	const showError = (e: unknown, program: Program) => {
+		const info = e as Partial<RuntimeErrorInfo> | undefined;
+		const path = info?.pos?.file_path || program.filePath;
+		const source =
+			path === program.filePath ? program.source : program.files[path];
+		setError(formatAlthreadError(e, source));
+	};
+
+	/**
+	 * Execute an action of the worker on the active file, then display its
+	 * result. Any error is displayed too.
+	 */
+	const perform = async <T>(
+		action: ExecutionAction,
+		request: (program: Program) => Promise<T>,
+		onResult: (result: T, program: Program, time: number) => void,
+	) => {
+		const program = deps.getProgram();
+		if (!program || busy()) return;
+		batch(() => {
+			clear();
+			setMode(action);
+			setBusy(action);
+			setOrigin(originOf(program, []));
+			if (action === "check") setActiveTab("states");
+		});
+		const start = performance.now();
+		try {
+			const result = await request(program);
+			batch(() => {
+				setBusy(null);
+				onResult(result, program, performance.now() - start);
+			});
+		} catch (e) {
+			batch(() => {
+				setBusy(null);
+				if (e instanceof Cancelled) {
+					clear();
+					setFinalStatus({
+						tone: "neutral",
+						icon: "circle-slash",
+						title: "Stopped",
+					});
+					return;
+				}
+				console.error("Execution error:", e);
+				showError(e, program);
+				setFinalStatus({
+					tone: "error",
+					icon: "error",
+					title: "The program cannot be executed",
+				});
+			});
+		}
+	};
+
+	/** Stop the action that is running. */
+	const cancel = () => {
+		if (busy()) workerClient.cancel();
+	};
+
+	// ---- Run ---------------------------------------------------------------
+
+	const showRun = (result: RunResult, program: Program) => {
+		const count = result.trace.steps.length;
+		setOrigin(originOf(program, result.files));
+		setInitial(result.trace.initial);
+		setSteps(result.trace.steps);
+		setCursor(count);
+		setBlocked(result.blocked);
+		setActiveTab("console");
+		switch (result.outcome) {
+			case "finished":
+				setFinalStatus({
+					tone: "success",
+					icon: "pass",
+					title: "Program finished",
+					detail: `${plural(count, "step")} executed, in one random order. “Check” tries every order.`,
+				});
+				break;
+			case "deadlock":
+				setFinalStatus({
+					tone: "warning",
+					icon: "debug-pause",
+					title: "Deadlock",
+					detail: `Every remaining process is blocked after ${plural(count, "step")}.`,
+				});
+				break;
+			case "step_limit":
+				setFinalStatus({
+					tone: "warning",
+					icon: "watch",
+					title: "Step limit reached",
+					detail: `Stopped after ${plural(count, "step")}. The program may not terminate.`,
+				});
+				break;
+			case "error":
+				showError(result.error, program);
+				setFinalStatus({
+					tone: "error",
+					icon: "error",
+					title:
+						result.error?.error_type === "InvariantError"
+							? "Invariant violated"
+							: "Runtime error",
+					detail: `After ${plural(count, "step")}.`,
+				});
+		}
+	};
+
+	const run = () =>
+		perform(
+			"run",
+			(program) => workerClient.run(program, MAX_RUN_STEPS),
+			showRun,
+		);
+
+	// ---- Check -------------------------------------------------------------
+
+	const showCheck = (result: CheckResult, program: Program, time: number) => {
+		setOrigin(originOf(program, result.files));
+		setChecked(result);
+		setGraphNodes(result.nodes);
+		setBlocked(result.blocked);
+		if (result.trace) {
+			setInitial(result.trace.initial);
+			setSteps(result.trace.steps);
+			// Show where the problem happens. The timeline leads to it.
+			setCursor(result.trace.steps.length);
+		} else {
+			setPickedState(result.nodes[0]?.id ?? null);
+		}
+		const explored = `${plural(result.state_count, "state")} explored in ${describeTime(time)}`;
+		switch (result.verdict) {
+			case "verified":
+				setFinalStatus({
+					tone: "success",
+					icon: "pass",
+					title: verifiedTitle(result.properties),
+					detail: `In every execution · ${explored}.`,
+				});
+				break;
+			case "violated":
+				setFinalStatus({
+					tone: "error",
+					icon: "error",
+					title: violationTitle(
+						result.properties[result.violated_property ?? -1],
+					),
+					detail: `Counterexample of ${plural(steps().length, "step")} · ${explored}.`,
+				});
+				break;
+			case "inconclusive":
+				setFinalStatus({
+					tone: "warning",
+					icon: "warning",
+					title: "Inconclusive",
+					detail: `No violation in the first ${plural(result.state_count, "state")}, but there are more. Explored in ${describeTime(time)}.`,
+				});
+		}
+	};
+
+	const check = (options: Partial<CheckOptions> = {}) => {
+		if (busy()) return;
+		setCheckOptions(options);
+		return perform(
+			"check",
+			(program) => workerClient.check(program, checkOptions(), setProgress),
+			showCheck,
+		);
+	};
+
+	// ---- Step by step ------------------------------------------------------
+
+	const showStepStatus = (next: StepStatus, program: Program) => {
+		const count = steps().length;
+		setStepStatus(next);
+		setBlocked(next.blocked);
+		setCursor(count);
+		setPickedState(null);
+		setError(null);
+		if (next.error) {
+			showError(next.error, program);
+			setFinalStatus({
 				tone: "error",
 				icon: "error",
-				title: "Error",
-				detail: summarizeError(error),
+				title:
+					next.error.error_type === "InvariantError"
+						? "Invariant violated"
+						: "Runtime error",
+				detail: `After ${plural(count, "step")}.`,
 			});
-			setActiveTab("execution");
-		});
-	};
-
-	// ---- Run -----------------------------------------------------------------
-
-	const run = async () => {
-		const ctx = deps.getContext();
-		if (!ctx || busy()) return;
-
-		batch(() => {
-			clearInteractive();
-			clearOutputs();
-			setMode("run");
-			setBusy("run");
-			setStatus({ tone: "busy", icon: "loading", title: "Running…" });
-		});
-
-		try {
-			const res: RunResult = await workerClient.run(
-				ctx.source,
-				ctx.filePath,
-				ctx.virtualFS,
-			);
-			const steps = Math.max(0, res.nodes.length - 1);
-			const plainStdout = res.stdout.join("\n");
-
-			batch(() => {
-				setExecutionOutput(res.debug);
-				setMessageFlow(res.message_flow_events);
-				loadTrace(res.nodes, res.step_lines || []);
-				setStdout(plainStdout);
-				setStdoutWarning(
-					res.max_steps_reached
-						? `Maximum number of steps reached (${WEB_RUN_MAX_STEPS}). Execution was stopped.`
-						: null,
-				);
-
-				const runtimeError = res.runtime_error;
-				if (runtimeError && isDeadlockError(runtimeError)) {
-					const info = formatError(runtimeError, ctx.filePath);
-					setExecutionOutput(appendNotice(res.debug, info.message));
-					setStdout(appendNotice(plainStdout, "Deadlock detected."));
-					setStatus({
-						tone: "warning",
-						icon: "debug-pause",
-						title: "Deadlock",
-						detail: `All processes are blocked after ${plural(steps, "step")}.`,
-					});
-					setActiveTab("console");
-				} else if (runtimeError) {
-					const info = formatError(runtimeError, ctx.filePath);
-					setStructuredError(info);
-					setExecutionOutput(res.debug);
-					setExecutionError(true);
-					setStatus({
-						tone: "error",
-						icon: "error",
-						title:
-							runtimeError.error_type === "InvariantError"
-								? "Invariant violated"
-								: "Runtime error",
-						detail: summarizeError(runtimeError),
-					});
-					setActiveTab("execution");
-				} else if (res.max_steps_reached) {
-					setStatus({
-						tone: "warning",
-						icon: "watch",
-						title: "Step limit reached",
-						detail: `Stopped after ${plural(WEB_RUN_MAX_STEPS, "step")}. The program may not terminate.`,
-					});
-					setActiveTab("console");
-				} else {
-					setStatus({
-						tone: "success",
-						icon: "pass",
-						title: "Program finished",
-						detail: `${plural(steps, "step")} executed (one random interleaving).`,
-					});
-					setActiveTab("console");
-				}
-			});
-		} catch (e) {
-			console.error("Execution error:", e);
-			batch(() => {
-				clearOutputs();
-				showError(e);
-			});
-		} finally {
-			setBusy(null);
-		}
-	};
-
-	// ---- Check ---------------------------------------------------------------
-
-	const check = async () => {
-		const ctx = deps.getContext();
-		if (!ctx || busy()) return;
-
-		batch(() => {
-			clearInteractive();
-			clearOutputs();
-			setCheckGraph(EMPTY_GRAPH);
-			setCheckStateCount(0);
-			setCounterexample([]);
-			setCounterexampleStdout([]);
-			setCounterexampleDebug("");
-			setCounterexampleMessageFlow([]);
-			// Switch mode right away so the previous run graph is not displayed while checking.
-			setMode("check");
-			setBusy("check");
-			setStatus({
-				tone: "busy",
-				icon: "loading",
-				title: "Exploring the state space…",
-				detail: `Up to ${plural(WEB_CHECK_MAX_STATES, "state")}.`,
-			});
-			setActiveTab("vm_states");
-		});
-
-		try {
-			const res: CheckResult = await workerClient.check(
-				ctx.source,
-				ctx.filePath,
-				ctx.virtualFS,
-				WEB_CHECK_MAX_STATES,
-			);
-			const states = res.state_count ?? res.nodes.length;
-
-			batch(() => {
-				setCheckStateCount(states);
-				setCounterexample(res.path);
-				setCounterexampleStdout(res.path_stdout ?? []);
-				setCounterexampleDebug(res.path_debug ?? "");
-				setCounterexampleMessageFlow(res.path_message_flow_events ?? []);
-				setCheckGraph(
-					states > MAX_VISIBLE_GRAPH_NODES || res.nodes.length === 0
-						? EMPTY_GRAPH
-						: buildGraphFromNodes(res.nodes, {
-								mode: "check",
-								violationPath: res.violation_path,
-							}),
-				);
-
-				if (res.verdict === "violated") {
-					const pathSteps = Math.max(0, res.path.length - 1);
-					setStatus({
-						tone: "error",
-						icon: "error",
-						title: "Property violated",
-						detail: res.exhaustive
-							? `Counterexample of ${plural(pathSteps, "step")} found (${plural(states, "state")} explored).`
-							: `Counterexample of ${plural(pathSteps, "step")} found before the exploration completed (${plural(states, "state")} explored).`,
-					});
-					setExecutionOutput(
-						res.exhaustive
-							? "Violation found! See the highlighted path in the state graph."
-							: "Violation found before exploration completed. The counterexample is valid, but the explored graph is partial.",
-					);
-				} else if (res.verdict === "verified") {
-					setStatus({
-						tone: "success",
-						icon: "pass",
-						title: "All properties hold",
-						detail: `Every reachable state was explored (${plural(states, "state")}).`,
-					});
-					setExecutionOutput(
-						"Verification complete: No property violations found.",
-					);
-				} else {
-					setStatus({
-						tone: "warning",
-						icon: "warning",
-						title: "Inconclusive",
-						detail: `The exploration stopped at ${plural(states, "state")} before it could complete.`,
-					});
-					setExecutionOutput(
-						"Verification inconclusive: The state limit was reached.",
-					);
-				}
-			});
-		} catch (e) {
-			console.error("Check error:", e);
-			showError(e);
-		} finally {
-			setBusy(null);
-		}
-	};
-
-	/** Load the checker's counterexample as a linear trace that can be walked step by step. */
-	const replayCounterexample = () => {
-		const path = counterexample();
-		if (path.length === 0) return;
-		const replayedStdout = counterexampleStdout();
-		const replayedDebug = counterexampleDebug();
-		const replayedMessageFlow = counterexampleMessageFlow();
-
-		batch(() => {
-			clearOutputs();
-			setMode("run");
-			loadTrace(
-				path,
-				path.slice(1).map((node) => node.metadata.lines ?? []),
-			);
-			setStdout(replayedStdout.join("\n"));
-			setMessageFlow(replayedMessageFlow);
-			setStatus({
-				tone: "error",
-				icon: "debug-alt",
-				title: "Counterexample replay",
-				detail: `${plural(path.length - 1, "step")} leading to the violation. Use ← / → to walk through it.`,
-			});
-			setExecutionOutput(
-				replayedDebug || "Counter-example replay loaded from the checker path.",
-			);
-			setActiveTab("vm_states");
-		});
-		selectTraceStep(0);
-	};
-
-	// ---- Interactive ---------------------------------------------------------
-
-	/** Records the outcome of get_next_interactive_states (or a deadlock) in the UI state. */
-	const applyNextStates = (
-		next: NextStateOption[] | undefined,
-		deadlockError?: any,
-	) => {
-		const steps = history().length;
-		if (deadlockError) {
-			const info = formatError(deadlockError, interactiveContext?.filePath);
-			setStdout((s) => appendNotice(s, "Deadlock detected."));
-			setExecutionOutput((s) => appendNotice(s, info.message));
-			setChoices([]);
-			setInteractiveFinished(true);
-			setInteractiveDeadlock(true);
-			setStatus({
+		} else if (next.blocked.length > 0) {
+			setFinalStatus({
 				tone: "warning",
 				icon: "debug-pause",
 				title: "Deadlock",
-				detail: `All processes are blocked after ${plural(steps, "step")}.`,
+				detail: `Every remaining process is blocked after ${plural(count, "step")}.`,
 			});
-			return;
-		}
-
-		const options = next ?? [];
-		setChoices(options);
-		setInteractiveFinished(options.length === 0);
-		setInteractiveDeadlock(false);
-		if (options.length === 0) {
-			setExecutionOutput((s) =>
-				appendNotice(s, "Program execution completed."),
-			);
-			setStatus({
+		} else if (next.choices.length === 0) {
+			setFinalStatus({
 				tone: "success",
 				icon: "pass",
 				title: "Program finished",
-				detail: `${plural(steps, "step")} executed.`,
+				detail: `${plural(count, "step")} executed.`,
 			});
 		} else {
-			setStatus({
+			setFinalStatus({
 				tone: "neutral",
 				icon: "debug-step-over",
 				title: "Step-by-step execution",
-				detail: `${plural(steps, "step")} so far · ${plural(options.length, "possible next instruction")}.`,
+				detail: `${plural(next.choices.length, "possible next step")}.`,
 			});
 		}
 	};
 
-	const startInteractive = () => {
-		const ctx = deps.getContext();
-		if (!ctx || busy()) return;
+	let stepProgram: Program | null = null;
 
+	const startSteps = () =>
+		perform(
+			"step",
+			(program) => workerClient.startSteps(program),
+			(start, program) => {
+				stepProgram = program;
+				setOrigin(originOf(program, start.files));
+				setInitial(start.initial);
+				setActiveTab("step");
+				showStepStatus(start.status, program);
+			},
+		);
+
+	/** Send a request of the step-by-step execution, one at a time. */
+	const updateSteps = async (request: () => Promise<void>) => {
+		if (mode() !== "step" || busy() || stepPending) return;
+		stepPending = true;
+		try {
+			await request();
+		} catch (e) {
+			if (e instanceof Cancelled || !stepProgram) return;
+			console.error("Step error:", e);
+			showError(e, stepProgram);
+		} finally {
+			stepPending = false;
+		}
+	};
+
+	/** Execute one of the choices of the last state. */
+	const executeStep = (choice: number) =>
+		updateSteps(async () => {
+			const program = stepProgram;
+			const update = await workerClient.step(choice);
+			if (mode() !== "step" || !program || program !== stepProgram) return;
+			batch(() => {
+				setSteps([...steps(), update.step]);
+				showStepStatus(update.status, program);
+			});
+		});
+
+	/** Go back to the state after `count` steps, to continue from there. */
+	const rewindSteps = (count: number) =>
+		updateSteps(async () => {
+			if (count < 0 || count >= steps().length) return;
+			const program = stepProgram;
+			const next = await workerClient.rewind(count);
+			if (mode() !== "step" || !program || program !== stepProgram) return;
+			batch(() => {
+				setSteps(steps().slice(0, count));
+				showStepStatus(next, program);
+			});
+		});
+
+	// ---- Navigation --------------------------------------------------------
+
+	/** Show the execution after `count` steps. */
+	const selectStep = (count: number) => {
+		if (!initial()) return;
 		batch(() => {
-			clearInteractive();
-			clearOutputs();
-			setMode("interactive");
-			setActiveTab("step");
-			interactiveContext = ctx;
-
-			try {
-				const res = start_interactive_session(
-					ctx.source,
-					ctx.filePath,
-					ctx.virtualFS,
-				);
-				loadTrace([{ vm: res.current_state, metadata: { level: 0 } }], []);
-				setStdout(res.output?.length ? `${res.output.join("\n")}\n` : "");
-				setExecutionOutput(
-					"Interactive session started. Choose the next instruction to execute.",
-				);
-				applyNextStates(res.next_states);
-				selectTraceStep(0);
-			} catch (e: any) {
-				console.error("Interactive mode error:", e);
-				if (isDeadlockError(e)) {
-					applyNextStates(undefined, e);
-				} else {
-					clearInteractive();
-					setMode("none");
-					showError(e, ctx.filePath);
-				}
-			}
+			setPickedState(null);
+			setCursor(Math.max(0, Math.min(count, steps().length)));
 		});
 	};
 
-	const executeStep = (choiceIndex: number) => {
-		const ctx = interactiveContext;
-		if (!ctx || mode() !== "interactive") return;
-
-		batch(() => {
-			try {
-				const stepResult = execute_interactive_step(
-					ctx.source,
-					ctx.filePath,
-					ctx.virtualFS,
-					history(),
-					choiceIndex,
-				);
-				const newHistory = [...history(), choiceIndex];
-				setHistory(newHistory);
-
-				if (stepResult.output?.length) {
-					setStdout((s) => `${s}${stepResult.output.join("\n")}\n`);
-				}
-				setMessageFlow((events) => [
-					...events,
-					...(stepResult.message_flow_events || []),
-				]);
-
-				const executed = stepResult.executed_step;
-				const stepInfo = executed
-					? `Executed: ${executed.prog_name}#${executed.prog_id}\n${stepResult.debug || ""}`
-					: stepResult.debug || "";
-				setExecutionOutput((s) => (s ? `${s}\n\n${stepInfo}` : stepInfo));
-
-				const nodes = traceNodes();
-				loadTrace(
-					[
-						...nodes,
-						{
-							vm: stepResult.new_state,
-							metadata: { level: nodes.length, lines: stepResult.lines },
-						},
-					],
-					[...stepLines(), stepResult.lines || []],
-				);
-
-				if (stepResult.deadlock) {
-					applyNextStates(undefined, stepResult.deadlock);
-				} else {
-					applyNextStates(stepResult.next_states);
-				}
-				selectTraceStep(traceNodes().length - 1);
-			} catch (e: any) {
-				console.error("Interactive step error:", e);
-				if (isDeadlockError(e)) {
-					applyNextStates(undefined, e);
-				} else {
-					showError(e, ctx.filePath);
-				}
-			}
-		});
+	/** Show a state of the graph. On the counterexample, the cursor moves to it. */
+	const selectState = (state: number | null) => {
+		if (state === null || state === selectedState()) return;
+		const path = checked()?.path ?? [];
+		const index = path.indexOf(state);
+		if (index >= 0) selectStep(index);
+		else setPickedState(state);
 	};
 
-	/** Undo the last interactive step by replaying the history without it. */
-	const undoStep = () => {
-		const ctx = interactiveContext;
-		const previous = history();
-		if (!ctx || previous.length === 0) return;
-		const replay = previous.slice(0, -1);
+	// ---- Source code -------------------------------------------------------
 
-		batch(() => {
-			clearInteractive();
-			clearOutputs();
-			setMode("interactive");
-			interactiveContext = ctx;
-			try {
-				const res = start_interactive_session(
-					ctx.source,
-					ctx.filePath,
-					ctx.virtualFS,
-				);
-				loadTrace([{ vm: res.current_state, metadata: { level: 0 } }], []);
-				setStdout(res.output?.length ? `${res.output.join("\n")}\n` : "");
-				applyNextStates(res.next_states);
-			} catch (e) {
-				showError(e, ctx.filePath);
-				return;
-			}
-			for (const choice of replay) executeStep(choice);
-			setExecutionOutput((s) => appendNotice(s, "Last step undone."));
-			setActiveTab("step");
-		});
-	};
-
-	const stopInteractive = () => {
-		batch(() => {
-			clearInteractive();
-			setMode(traceNodes().length > 0 ? "run" : "none");
-			setStatus(null);
-			if (activeTab() === "step") setActiveTab("console");
-		});
-	};
-
-	// ---- Trace navigation ----------------------------------------------------
-
-	const selectTraceStep = (index: number) => {
-		const nodes = traceNodes();
-		if (nodes.length === 0) return;
-		const clamped = Math.max(0, Math.min(index, nodes.length - 1));
-		setSelectedVM({
-			vm: nodes[clamped].vm as VMState,
-			stepIndex: clamped,
-			nodeIndex: clamped,
-		});
-	};
-
-	const reset = () => {
-		batch(() => {
-			clearInteractive();
-			clearOutputs();
-			setCheckGraph(EMPTY_GRAPH);
-			setCheckStateCount(0);
-			setCounterexample([]);
-			setCounterexampleStdout([]);
-			setCounterexampleDebug("");
-			setCounterexampleMessageFlow([]);
-			setMode("none");
-			setStatus(null);
-			setActiveTab("console");
-		});
-	};
+	const sourceText = ({ file, line }: SourceLine): string =>
+		origin()?.sources[file]?.split("\n")[line - 1]?.trim() ?? "";
 
 	return {
-		// state
+		// result
 		mode,
 		busy,
+		progress,
 		status,
+		error,
+		origin,
+		changedFiles,
 		activeTab,
 		setActiveTab,
-		stdout,
-		stdoutWarning,
-		executionOutput,
-		executionError,
-		structuredError,
-		messageFlow,
-		traceNodes,
-		traceGraph,
-		stepLines,
-		checkGraph,
-		checkStateCount,
-		counterexample,
-		choices,
-		history,
-		interactiveFinished,
-		interactiveDeadlock,
-		selectedVM,
-		setSelectedVM,
+		// options
+		checkOptions,
+		setCheckOptions,
+		// trace
+		hasTrace: () => initial() !== null,
+		steps,
+		cursor,
+		currentStep,
+		messages,
+		processNames,
+		blocked,
+		inspected,
+		// graph
+		checked,
+		graphNodes,
+		selectedState,
+		pickedState,
+		hiddenSuccessors,
+		showStates,
+		// step by step
+		stepStatus,
+		// source code
+		sourceText,
 		// actions
 		run,
 		check,
-		replayCounterexample,
-		startInteractive,
-		executeStep,
-		undoStep,
-		stopInteractive,
-		selectTraceStep,
+		cancel,
 		reset,
+		startSteps,
+		executeStep,
+		rewindSteps,
+		selectStep,
+		selectState,
 	};
 }
 

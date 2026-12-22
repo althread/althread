@@ -59,6 +59,26 @@ const decodeBase64Url = (encodedContent: string): string | null => {
 	}
 };
 
+const encodeBase64Url = (content: string): string => {
+	const binary = Array.from(new TextEncoder().encode(content), (byte) =>
+		String.fromCharCode(byte),
+	).join("");
+	return btoa(binary)
+		.replace(/\+/g, "-")
+		.replace(/\//g, "_")
+		.replace(/=+$/, "");
+};
+
+/** The link that opens the editor with a copy of a file. */
+export const createShareUrl = ({ fileName, content }: SharedEditorFile) => {
+	const params = new URLSearchParams({
+		fileName,
+		data64: encodeBase64Url(content),
+	});
+	const { origin, pathname } = window.location;
+	return `${origin}${pathname}#/?${params}`;
+};
+
 const sanitizeFileName = (fileName: string | null): string => {
 	const trimmed = fileName?.trim() || DEFAULT_SHARED_FILE_NAME;
 	const baseName =

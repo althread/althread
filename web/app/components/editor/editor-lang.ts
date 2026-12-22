@@ -4,6 +4,7 @@ import {
 	foldInside,
 	foldNodeProp,
 	indentNodeProp,
+	LanguageSupport,
 	LRLanguage,
 } from "@codemirror/language";
 import { althreadHighlight } from "../../../lezer/highlight.js";
@@ -29,8 +30,6 @@ export const exampleLanguage = LRLanguage.define({
 		commentTokens: { line: "//" },
 	},
 });
-
-import { LanguageSupport } from "@codemirror/language";
 
 export default function (options: LanguageOptions) {
 	const service = languageExtensions(options);

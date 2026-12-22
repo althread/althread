@@ -105,10 +105,10 @@ impl LocalRangeListExpressionNode {
     pub fn eval(&self, mem: &Memory) -> Result<Literal, String> {
         let start = self.expression_start.eval(mem)?;
         let end = self.expression_end.eval(mem)?;
-        Ok(Literal::List(
+        Ok(Literal::list(
             DataType::Integer,
             (start.to_integer()?..end.to_integer()?)
-                .map(|v| Literal::Int(v))
+                .map(Literal::Int)
                 .collect(),
         ))
     }

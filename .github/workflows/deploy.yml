@@ -12,6 +12,27 @@ on:
   workflow_dispatch:  # Allow manual runs
 
 jobs:
+  # No other job needs this one: a new version of Clippy can have new lints, and
+  # that must not prevent a deployment.
+  lint-rust:
+    name: Lint Rust Code
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v6
+
+      - name: Install Rust Toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Check Formatting
+        run: cargo fmt --all --check
+
+      - name: Lint
+        run: cargo clippy --workspace --all-targets
+
   build-rust:
     name: Build Rust Backend
     runs-on: ubuntu-latest
@@ -26,6 +47,9 @@ jobs:
       - name: Test Rust Project
         run: |
           cargo test --all
+
+      - name: Check The Verdict Of Every Example
+        run: bash test-examples.sh
 
       - name: Build Rust Project
         run: |
@@ -75,7 +99,10 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm generate-examples # Generate examples from filesystem
           pnpm build-lezer # Build the Lezer parser
+          pnpm typecheck
+          pnpm check # Biome
           pnpm check:lsp
+          pnpm test:lezer
           pnpm test:lsp
           if [[ "${{ github.ref }}" == "refs/heads/main" ]]; then
             echo "Building for production (main branch)"
@@ -97,6 +124,8 @@ jobs:
     name: Deploy to GitHub Pages
     runs-on: ubuntu-latest
     needs: build-web
+    # Pull requests are only built and tested.
+    if: github.event_name != 'pull_request'
     steps:
       - name: Checkout code
         uses: actions/checkout@v6

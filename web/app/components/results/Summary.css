@@ -1,0 +1,154 @@
+.summary {
+	flex-shrink: 0;
+	max-height: 50%;
+	overflow-y: auto;
+}
+
+.summary-link {
+	display: inline;
+	padding: 0;
+	border: none;
+	background: none;
+	font: inherit;
+	color: var(--app-accent-blue-selection);
+	text-align: left;
+	cursor: pointer;
+}
+
+.summary-link:hover {
+	text-decoration: underline;
+}
+
+.app-shell[data-theme="light"] .summary-link {
+	color: #0f6bbd;
+}
+
+.status-title {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 10px;
+}
+
+.status-file {
+	font-size: 12px;
+	font-weight: 400;
+}
+
+.status-progress {
+	display: block;
+	width: 100%;
+	height: 6px;
+	margin-top: 6px;
+	accent-color: var(--ifm-color-primary);
+}
+
+.summary-outdated {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 6px 14px;
+	border-bottom: 1px solid var(--app-border);
+	background: var(--app-surface-muted);
+	font-size: 12px;
+	color: var(--app-text-muted);
+}
+
+.summary-outdated .codicon {
+	color: var(--app-accent-orange);
+	font-size: 14px;
+}
+
+.summary-outdated .summary-link {
+	margin-left: auto;
+	white-space: nowrap;
+}
+
+.summary-error {
+	padding: 10px 14px;
+	border-bottom: 1px solid var(--app-border);
+	font-size: 12.5px;
+	overflow-x: auto;
+}
+
+.summary-error pre {
+	margin: 0;
+}
+
+.property-list,
+.blocked-list {
+	list-style: none;
+	margin: 0;
+	padding: 6px 14px;
+	border-bottom: 1px solid var(--app-border);
+	font-size: 12.5px;
+	line-height: 1.5;
+	color: var(--app-text);
+}
+
+.blocked-list {
+	color: var(--app-text-muted);
+	background: var(--app-surface-muted);
+}
+
+.blocked-list li {
+	padding: 2px 0;
+}
+
+.property {
+	display: flex;
+	align-items: baseline;
+	gap: 8px;
+	padding: 2px 0;
+}
+
+.property > .codicon {
+	flex-shrink: 0;
+	font-size: 14px;
+	align-self: center;
+}
+
+.property.holds > .codicon {
+	color: var(--app-success-text);
+}
+
+.property.violated > .codicon {
+	color: var(--app-accent-red);
+}
+
+.property.unknown {
+	color: var(--app-text-soft);
+}
+
+.property-kind {
+	flex-shrink: 0;
+	font-size: 11px;
+	color: var(--app-text-soft);
+}
+
+.property code {
+	font-family: var(--app-font-mono);
+	font-size: 12px;
+	overflow-wrap: anywhere;
+}
+
+.property > .summary-link {
+	margin-left: auto;
+	font-size: 12px;
+	white-space: nowrap;
+}
+
+.status-close {
+	display: inline-flex;
+	padding: 4px;
+	border: none;
+	border-radius: 4px;
+	background: none;
+	color: var(--app-text-soft);
+	cursor: pointer;
+}
+
+.status-close:hover {
+	background: var(--app-surface-hover);
+	color: var(--app-text);
+}

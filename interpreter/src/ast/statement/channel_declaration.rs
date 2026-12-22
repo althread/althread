@@ -48,20 +48,18 @@ fn get_prog_name(var_name: &str, state: &mut CompilerState, pos: &Pos) -> Althre
     if let Some(var_idx) = get_var_id(var_name, state, pos)? {
         match &state.program_stack.get(n - var_idx - 1).unwrap().datatype {
             DataType::Process(n) => Ok(n.clone()),
-            _ => {
-                return Err(AlthreadError::new(
-                    ErrorType::TypeError,
-                    Some(pos.clone()),
-                    format!(
-                        "Variable '{}' is not a process (found {})",
-                        var_name,
-                        state.program_stack.get(var_idx).unwrap().datatype
-                    ),
-                ))
-            }
+            _ => Err(AlthreadError::new(
+                ErrorType::TypeError,
+                Some(pos.clone()),
+                format!(
+                    "Variable '{}' is not a process (found {})",
+                    var_name,
+                    state.program_stack.get(var_idx).unwrap().datatype
+                ),
+            )),
         }
     } else {
-        return Ok(state.current_program_name.clone());
+        Ok(state.current_program_name.clone())
     }
 }
 
@@ -87,7 +85,7 @@ impl InstructionBuilder for Node<ChannelDeclaration> {
                         "Channel declared with types ({}) but used with different types at line {}",
                         dec.datatypes
                             .iter()
-                            .map(|d| d.to_string())
+                            .map(super::super::token::datatype::DataType::to_string)
                             .collect::<Vec<_>>()
                             .join(","),
                         used.1.line()
@@ -131,7 +129,7 @@ impl InstructionBuilder for Node<ChannelDeclaration> {
                         "Channel declared with types ({}) but used with different types at line {}",
                         dec.datatypes
                             .iter()
-                            .map(|d| d.to_string())
+                            .map(super::super::token::datatype::DataType::to_string)
                             .collect::<Vec<_>>()
                             .join(","),
                         used.1.line()

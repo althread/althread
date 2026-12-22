@@ -1,5 +1,9 @@
+use althread::ast::token::literal::Literal;
 use althread::{
-    checker::{check_program, ltl::compiled::CompiledLtlExpression as L, StateGraph, StateLink},
+    checker::{
+        check, check_program, ltl::compiled::CompiledLtlExpression as L, CheckOptions, CheckResult,
+        PropertyKind, PropertyStatus, StateGraph, StateLink, Verdict,
+    },
     compiler::CompiledProject,
     module_resolver::StandardFileSystem,
     parser,
@@ -12,6 +16,21 @@ fn compile(source: &str) -> CompiledProject {
         .unwrap()
         .compile(Path::new(""), StandardFileSystem, &mut inputs)
         .unwrap()
+}
+
+fn limit(max_states: usize) -> CheckOptions<'static> {
+    CheckOptions {
+        max_states: Some(max_states),
+        ..CheckOptions::default()
+    }
+}
+
+fn statuses(result: &CheckResult) -> Vec<(PropertyKind, PropertyStatus)> {
+    result
+        .properties
+        .iter()
+        .map(|property| (property.kind, property.status))
+        .collect()
 }
 
 /// Follow the exact returned edges, including the terminal stutter, and verify
@@ -82,7 +101,8 @@ fn gba_accepts_when_both_eventual_obligations_are_met() {
     let project = compile("shared { let X: int = 0; } main { loop { X = 1 - X; } } check { (always X == 0) || (always X == 1); }");
     let (path, graph) = check_program(&project, Some(100)).unwrap();
     assert!(graph.exhaustive);
-    assert_lasso(&path, &graph);
+    // Once both values were seen, no continuation can satisfy the property.
+    assert_eq!(graph.violation_cycle_start, None);
     // The negated property requires eventually seeing both values. Its witness
     // must visit them, rather than accepting just one of its acceptance sets.
     let mut values = std::collections::HashSet::from([graph.vm(0).globals["X"].clone()]);
@@ -163,7 +183,7 @@ fn function_return_addresses_are_part_of_state() {
             break;
         }
         assert_eq!(successors.len(), 1);
-        vm = successors.into_iter().next().unwrap().4;
+        vm = successors.into_iter().next().unwrap().1;
     }
     assert_eq!(
         vm.globals["X"],
@@ -194,14 +214,14 @@ fn function_state_merging_must_not_hide_invariant_failure() {
 #[test]
 fn invariant_violation_stops_bfs_early() {
     let project = compile(
-        r#"
+        r"
 shared { let A = 0; let B = 0; let C = 0; }
 program IncA() { for i in 0..10 { A = A + 1; } }
 program IncB() { for i in 0..10 { B = B + 1; } }
 program IncC() { for i in 0..10 { C = C + 1; } }
 main { run IncA(); run IncB(); run IncC(); }
 always { A < 2; }
-"#,
+",
     );
     let (path, graph) = check_program(&project, Some(10_000)).unwrap();
     assert!(!path.is_empty());
@@ -268,7 +288,7 @@ fn cyclic_execution_has_a_replayable_lasso() {
 #[test]
 fn witness_preserves_the_violating_history_when_vm_paths_merge() {
     let project = compile(
-        r#"
+        r"
 shared { let X: int = 0; let Gate: bool = false; }
 program Chooser() {
     if Gate {
@@ -283,7 +303,7 @@ program Chooser() {
 program Setter() { Gate = true; }
 main { run Chooser(); run Setter(); }
 check { eventually X == 1; }
-"#,
+",
     );
     let (path, graph) = check_program(&project, Some(1000)).unwrap();
     assert!(graph.exhaustive);
@@ -333,7 +353,9 @@ fn false_formula_at_initial_state_has_a_witness() {
     project.compiled_ltl_formulas.push(L::Boolean(false));
     let (path, graph) = check_program(&project, Some(1)).unwrap();
     assert!(graph.exhaustive);
-    assert_lasso(&path, &graph);
+    assert_eq!(graph.violation_cycle_start, None);
+    assert_eq!(path.len(), 1);
+    assert!(path[0].is_initial_marker());
 }
 
 #[test]
@@ -383,20 +405,15 @@ fn distinct_formula_scaling() {
 
 #[test]
 fn invariant_failure_is_a_verdict_even_on_a_partial_graph() {
-    use althread::checker::{check, Verdict};
-
     let project = compile("shared { let X = 1; } main { X = 0; } always { X == 0; }");
-    let result = check(&project, Some(1)).unwrap();
+    let result = check(&project, limit(1)).unwrap();
     assert!(!result.graph.exhaustive);
     assert!(matches!(result.verdict, Verdict::Violated { .. }));
 }
 
 #[test]
 fn send_clock_does_not_prevent_a_cycle_and_replay_recovers_message_ids() {
-    use althread::{
-        checker::{check, Verdict},
-        vm::GlobalAction,
-    };
+    use althread::vm::GlobalAction;
 
     let project = compile(
         "main {
@@ -405,11 +422,12 @@ fn send_clock_does_not_prevent_a_cycle_and_replay_recovers_message_ids() {
         }
         check { eventually false; }",
     );
-    let result = check(&project, Some(20)).unwrap();
+    let result = check(&project, limit(20)).unwrap();
     assert!(result.graph.exhaustive);
     let Verdict::Violated {
         mut path,
         cycle_start,
+        ..
     } = result.verdict
     else {
         panic!("expected a liveness counterexample");
@@ -435,4 +453,205 @@ fn send_clock_does_not_prevent_a_cycle_and_replay_recovers_message_ids() {
     assert!(sends.len() >= 2 && deliveries.len() >= 2);
     assert_eq!(sends.as_slice(), (1..=sends.len()).collect::<Vec<_>>());
     assert_eq!(deliveries.as_slice(), &sends[..deliveries.len()]);
+}
+
+const TWO_LOCKS: &str = r"
+shared { let A = false; let B = false; }
+program First() {
+    await !A;
+    A = true;
+    await !B;
+    B = true;
+    B = false;
+    A = false;
+}
+program Second() {
+    await !B;
+    B = true;
+    await !A;
+    A = true;
+    A = false;
+    B = false;
+}
+main { run First(); run Second(); }
+";
+
+#[test]
+fn deadlock_is_a_violation_with_a_counterexample() {
+    let project = compile(TWO_LOCKS);
+    let result = check(&project, limit(1000)).unwrap();
+    let Verdict::Violated {
+        property,
+        path,
+        cycle_start: None,
+    } = &result.verdict
+    else {
+        panic!("expected a deadlock, got {:?}", result.verdict);
+    };
+    assert_eq!(
+        result.properties[*property].kind,
+        PropertyKind::DeadlockFreedom
+    );
+    let last = path.last().unwrap().to;
+    assert!(result.graph.is_deadlock(last));
+    assert_eq!(result.graph.vm(last).globals["A"], Literal::Bool(true));
+    assert_eq!(result.graph.vm(last).globals["B"], Literal::Bool(true));
+
+    let blocked = result.graph.vm(last).unfinished_processes().unwrap();
+    let names: Vec<&str> = blocked.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["First", "Second"]);
+    assert_eq!(blocked[0].waiting_for, ["shared variable `B`"]);
+    assert_eq!(blocked[1].waiting_for, ["shared variable `A`"]);
+}
+
+#[test]
+fn deadlock_detection_is_optional() {
+    let project = compile(TWO_LOCKS);
+    let result = check(
+        &project,
+        CheckOptions {
+            deadlocks: false,
+            ..limit(1000)
+        },
+    )
+    .unwrap();
+    assert!(matches!(result.verdict, Verdict::Verified));
+    assert!(result.properties.is_empty());
+    // The state remains identifiable, so that a graph can highlight it.
+    assert!((0..result.graph.nodes.len()).any(|state| result.graph.is_deadlock(state)));
+}
+
+#[test]
+fn an_initially_blocked_program_is_a_deadlock() {
+    let project = compile("shared { let Ready = false; } main { await Ready; }");
+    let result = check(&project, limit(10)).unwrap();
+    let Verdict::Violated { path, .. } = &result.verdict else {
+        panic!("expected a deadlock");
+    };
+    assert!(path[0].is_initial_marker());
+}
+
+#[test]
+fn normal_termination_and_infinite_loops_are_not_deadlocks() {
+    for source in [
+        "main {}",
+        "program A() {} main { run A(); }",
+        "shared { let X = 0; } main { loop { X = 1 - X; } }",
+        "main { channel self.out (int)> self.in; send out(1); }",
+    ] {
+        let project = compile(source);
+        let result = check(&project, limit(100)).unwrap();
+        assert!(
+            matches!(result.verdict, Verdict::Verified),
+            "{source}: {:?}",
+            result.verdict
+        );
+    }
+}
+
+#[test]
+fn the_violated_property_is_identified() {
+    use PropertyKind::{DeadlockFreedom, Invariant, Ltl};
+    use PropertyStatus::{Holds, Unknown, Violated};
+
+    let project = compile(
+        "shared { let X = 0; } main { X = 1; X = 2; }\nalways { X >= 0;\n X < 2; } check { eventually X == 2; }",
+    );
+    let result = check(&project, limit(100)).unwrap();
+    let Verdict::Violated { property, .. } = result.verdict else {
+        panic!("expected an invariant violation");
+    };
+    assert_eq!(result.properties[property].text(), "X < 2");
+    assert_eq!(result.properties[property].pos.as_ref().unwrap().line(), 3);
+    assert_eq!(
+        statuses(&result),
+        [
+            (DeadlockFreedom, Unknown),
+            (Invariant, Unknown),
+            (Invariant, Violated),
+            (Ltl, Unknown)
+        ]
+    );
+
+    let project = compile(
+        "shared { let X = 0; } main { X = 1; } check { eventually X == 1; always X == 0; always X < 5; eventually X == 3; }",
+    );
+    let result = check(&project, limit(100)).unwrap();
+    let Verdict::Violated { property, .. } = result.verdict else {
+        panic!("expected an LTL violation");
+    };
+    assert_eq!(result.properties[property].text(), "always X == 0");
+    assert_eq!(
+        statuses(&result),
+        [
+            (DeadlockFreedom, Holds),
+            (Ltl, Holds),
+            (Ltl, Violated),
+            (Ltl, Holds),
+            (Ltl, Violated)
+        ]
+    );
+}
+
+#[test]
+fn nothing_is_concluded_when_the_limit_is_reached() {
+    let project = compile("shared { let X = 0; } main { X = 1; X = 2; X = 3; } always { X < 9; }");
+    let result = check(&project, limit(2)).unwrap();
+    assert!(matches!(result.verdict, Verdict::Inconclusive));
+    assert!(result
+        .properties
+        .iter()
+        .all(|property| property.status == PropertyStatus::Unknown));
+}
+
+const THREE_COUNTERS: &str = r"
+shared { let A = 0; let B = 0; let C = 0; }
+program IncA() { for i in 0..30 { A = A + 1; } }
+program IncB() { for i in 0..30 { B = B + 1; } }
+program IncC() { for i in 0..30 { C = C + 1; } }
+main { run IncA(); run IncB(); run IncC(); }
+";
+
+#[test]
+fn ltl_violations_are_found_before_the_exploration_ends() {
+    let project = compile(&format!("{THREE_COUNTERS} check {{ always A < 2; }}"));
+    let result = check(&project, limit(100_000)).unwrap();
+    assert!(matches!(result.verdict, Verdict::Violated { .. }));
+    assert!(
+        result.graph.nodes.len() < 5000,
+        "explored {} states",
+        result.graph.nodes.len()
+    );
+}
+
+#[test]
+fn progress_is_reported_during_the_exploration() {
+    let project = compile(THREE_COUNTERS);
+    let mut reported = Vec::new();
+    let mut on_progress = |progress: althread::checker::Progress| reported.push(progress.states);
+    let result = check(
+        &project,
+        CheckOptions {
+            on_progress: Some(&mut on_progress),
+            ..limit(5000)
+        },
+    )
+    .unwrap();
+    assert_eq!(result.graph.nodes.len(), 5000);
+    assert!(reported.len() >= 2 && reported.is_sorted());
+}
+
+#[test]
+fn safety_formulas_stop_at_the_violating_state() {
+    let project = compile(
+        "shared { let X = 0; } main { X = 1; X = 2; X = 3; loop { X = 3; } } check { always X < 2; }",
+    );
+    let (path, graph) = check_program(&project, Some(100)).unwrap();
+    assert_eq!(graph.violation_cycle_start, None);
+    let values: Vec<_> = path
+        .iter()
+        .map(|link| graph.vm(link.to).globals["X"].to_integer().unwrap())
+        .collect();
+    assert_eq!(values.last(), Some(&2));
+    assert!(values[..values.len() - 1].iter().all(|x| *x < 2));
 }

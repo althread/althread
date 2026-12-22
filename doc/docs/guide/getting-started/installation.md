@@ -51,7 +51,7 @@ compile et exécute le programme `file.alt` un grand nombre de fois en utilsant 
 ./target/release/althread-cli check file.alt
 ```
 
-compile le programme `file.alt`, génère le graphe des états accessibles du système et vérifie que les invariants sont respectés dans chacun des états.
+compile le programme `file.alt`, génère le graphe des états accessibles du système et vérifie qu'il n'y a pas d'interblocage et que les propriétés des blocs `always` et `check` sont respectées. Utiliser l'option `--allow-deadlock` pour accepter les interblocages, et l'option `--max-states <nombre>` pour changer le nombre maximal d'états explorés (100 000 par défaut). Le résultat est décrit dans la section [Vérification et Tests](../test.md).
 
 
 

@@ -2,7 +2,7 @@ use chumsky::{
     error::{RichPattern, RichReason},
     extra,
     input::ValueInput,
-    pratt::*,
+    pratt::{infix, left, prefix, right},
     prelude::*,
 };
 use ordered_float::OrderedFloat;
@@ -41,11 +41,17 @@ use crate::{
             Statement,
         },
         token::{
-            args_list::ArgsList, binary_assignment_operator::BinaryAssignmentOperator,
-            binary_operator::BinaryOperator, condition_keyword::ConditionKeyword,
-            datatype::DataType, declaration_keyword::DeclarationKeyword, identifier::Identifier,
-            literal::Literal, null_identifier::NullIdentifier,
-            object_identifier::ObjectIdentifier, tuple_identifier::{Lvalue, TupleIdentifier},
+            args_list::ArgsList,
+            binary_assignment_operator::BinaryAssignmentOperator,
+            binary_operator::BinaryOperator,
+            condition_keyword::ConditionKeyword,
+            datatype::DataType,
+            declaration_keyword::DeclarationKeyword,
+            identifier::Identifier,
+            literal::Literal,
+            null_identifier::NullIdentifier,
+            object_identifier::ObjectIdentifier,
+            tuple_identifier::{Lvalue, TupleIdentifier},
             unary_operator::UnaryOperator,
         },
         Ast,
@@ -308,6 +314,10 @@ where
     just(Token::Check)
         .ignore_then(
             ltl_expression_parser()
+                .map_with(move |value, e| Node {
+                    pos: pos_from_span(source, file_path, e.span()),
+                    value,
+                })
                 .then_ignore(just(Token::Semi))
                 .repeated()
                 .collect::<Vec<_>>()
@@ -406,13 +416,49 @@ where
         })
 }
 
+/// A directory or a file of an import path. It can be the domain or the name of a
+/// remote package, that are not identifiers: `github.com/user/my-package/file`.
+fn import_segment_parser<'tokens, I>(
+) -> impl Parser<'tokens, I, String, ParserExtra<'tokens>> + Clone
+where
+    I: ValueInput<'tokens, Token = Token, Span = Span>,
+{
+    let word = any()
+        .filter(|token: &Token| match token {
+            Token::Ident(_) => true,
+            keyword => keyword.to_string().chars().all(|c| c.is_ascii_alphabetic()),
+        })
+        .map(|token| token.to_string())
+        .labelled("identifier");
+    let number = select! {
+        Token::IntLiteral(value) => value,
+        Token::FloatLiteral(value) => value,
+    };
+    let separator = select! {
+        Token::Dot => ".",
+        Token::Minus => "-",
+    };
+
+    word.foldl(
+        separator.then(choice((word, number))).repeated(),
+        |segment, (separator, text)| segment + separator + &text,
+    )
+    .try_map(|segment, span: Span| {
+        // The tokens may be separated by spaces.
+        if segment.len() == span.end - span.start {
+            Ok(segment)
+        } else {
+            Err(Rich::custom(span, "an import path cannot contain spaces"))
+        }
+    })
+}
+
 fn import_path_parser<'tokens, I>(
 ) -> impl Parser<'tokens, I, ImportPath, ParserExtra<'tokens>> + Clone
 where
     I: ValueInput<'tokens, Token = Token, Span = Span>,
 {
-    identifier_parser()
-        .map_with(|node, _e| node.value.value)
+    import_segment_parser()
         .separated_by(just(Token::Slash))
         .at_least(1)
         .collect::<Vec<_>>()
@@ -672,7 +718,7 @@ where
         let null = select! {
             Token::Ident(name) if name == "_" => ()
         }
-        .map_with(|_, e| {
+        .map_with(|(), e| {
             Lvalue::NullIdentifier(Node {
                 pos: pos_from_span_source(e.span()),
                 value: NullIdentifier,
@@ -1776,10 +1822,9 @@ where
         wait_block.boxed(),
         wait_single_receive.boxed(),
         wait_single_expression.boxed(),
-        block
-            .clone()
-            .ignored()
-            .try_map(move |_, span| Err(Rich::custom(span, "bare await blocks are not supported"))),
+        block.clone().ignored().try_map(move |(), span| {
+            Err(Rich::custom(span, "bare await blocks are not supported"))
+        }),
     )))
 }
 

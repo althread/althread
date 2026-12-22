@@ -7,6 +7,7 @@
 	overflow: hidden;
 	flex-shrink: 0;
 	min-width: 0;
+	container: inspector / inline-size;
 }
 
 .inspector-empty-state {
@@ -45,20 +46,6 @@
 	font-weight: normal;
 	text-transform: none;
 	color: var(--app-text-soft);
-}
-
-.close-btn {
-	background: none;
-	border: none;
-	color: var(--app-text-muted);
-	cursor: pointer;
-	padding: 2px;
-	display: flex;
-}
-
-.close-btn:hover {
-	color: var(--app-text);
-	background-color: var(--app-border-strong);
 }
 
 /* ── Main sections row ────────────────────────────────────────────────── */

@@ -4,13 +4,36 @@
 
 | Action | Shortcut | What it does |
 | --- | --- | --- |
-| **Run** | `Ctrl/Cmd+Enter` | Executes one random interleaving of the active `.alt` file. |
-| **Check** | `Ctrl/Cmd+Shift+Enter` | Explores every reachable state and verifies the `check` properties. A violation can be replayed step by step from the result banner. |
-| **Step** | | Step-by-step execution: pick which process runs next (`1`–`9`), undo with `Backspace`. |
+| **Run** | `Ctrl/Cmd+Enter` | Executes the open `.alt` file once, in a random order. |
+| **Check** | `Ctrl/Cmd+Shift+Enter` | Explores every reachable state, to find deadlocks and violated properties. |
+| **Step** | | You choose which process executes next (`1`–`9`), and undo with `Backspace`. |
 
-The results panel shows a status banner for the last action (verdict, deadlock,
-errors) and the Console, Execution, Messages and States tabs. In the States tab,
-`←` / `→` walk through the current trace (ignored while typing in the editor).
+The three actions produce the same kind of result, displayed next to the editor
+or below it:
+
+- A banner with the verdict, and the file that was executed. It says when a file
+  changed since. **Stop** cancels an action.
+- After a check, one line for each property: the absence of deadlock, the
+  `always` conditions and the `check` blocks. After a deadlock, the blocked
+  processes and what they wait for.
+- A timeline of the execution or of the counterexample. `←` / `→` move along it
+  (ignored while typing). The Console, Execution, Messages and States tabs, and
+  the lines highlighted in the editor, all follow its current step.
+
+The menu next to **Check** sets the state limit, and whether deadlocks are
+reported. When a graph has too many states, only the counterexample and its
+neighbours (or the first states) are displayed. The states with a dashed border
+have hidden successors: double-click them to show more.
+
+### How it works
+
+Programs are executed by the WASM package (`src/`) in a worker
+(`app/workers/`), so the page never freezes and an action can always be stopped.
+The worker keeps the graph of the last check and the session of the step mode,
+and sends states only when they are displayed. `app/hooks/useExecution.ts` holds
+the state of the results: every view reads the same trace and the same cursor.
+
+Files, tabs and preferences are kept in the `localStorage` of the browser.
 
 ## Althread language server
 
@@ -46,12 +69,21 @@ currently report the first error, including the source path for imported errors.
 With Node.js 22 and project dependencies installed:
 
 ```sh
+pnpm generate-examples # app/examples/examples.ts, from ../examples
+pnpm build-lezer       # lezer/parser.js, from lezer/althread.grammar
 pnpm typecheck
 pnpm check
 pnpm check:lsp
+pnpm test:lezer
 pnpm test:lsp
 pnpm build
 ```
+
+The tests of the WASM package run without a browser: `cargo test -p althread-web`.
+
+`lezer/althread.grammar` is only used for highlighting and indentation. The
+language is defined by the parser of the interpreter: when its syntax changes,
+update the grammar too. `test:lezer` parses all the programs of `examples/`.
 
 `check:lsp` checks the language service independently of existing type errors in
 other parts of the application. Tests cover scope and shadowing, imports and

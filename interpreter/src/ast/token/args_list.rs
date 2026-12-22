@@ -8,6 +8,12 @@ pub struct ArgsList {
     pub datatypes: Vec<Node<DataType>>,
 }
 
+impl Default for Node<ArgsList> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Node<ArgsList> {
     pub fn new() -> Self {
         Self {

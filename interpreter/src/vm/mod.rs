@@ -1,40 +1,40 @@
-use core::panic;
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
-    fmt,
+    collections::{BTreeSet, HashSet},
     hash::{Hash, Hasher},
     rc::Rc,
 };
 
-use channels::{ChannelLinkKey, Channels, ChannelsState};
+use channels::Channels;
 use fastrand::Rng;
 
-use instruction::{Instruction, InstructionType, ProgramCode};
+use globals::Globals;
+use instruction::{Instruction, InstructionType};
 use running_program::RunningProgramState;
-use serde::{ser::SerializeStruct, Serialize, Serializer};
+use serde::Serialize;
 
 use crate::{
     ast::{
-        statement::{expression::LocalExpressionNode, waiting_case::WaitDependency},
+        statement::waiting_case::WaitDependency,
         token::{datatype::DataType, literal::Literal},
     },
-    compiler::{stdlib::Stdlib, CompiledProject, FunctionDefinition},
+    compiler::CompiledProject,
     error::{AlthreadError, AlthreadResult, ErrorType, Pos},
 };
 
 pub mod channels;
+pub mod globals;
 pub mod instruction;
 pub mod running_program;
+pub mod vec_map;
 
 pub type Memory = Vec<Literal>;
-pub type GlobalMemory = BTreeMap<String, Literal>;
 
 #[derive(Debug)]
 pub struct ExecutionStepInfo<I = Instruction> {
     pub prog_name: String,
     pub prog_id: usize,
     pub instructions: Vec<I>,
-    pub invariant_error: AlthreadResult<i32>,
+    pub invariant_error: AlthreadResult<()>,
     pub actions: Vec<GlobalAction>,
 }
 
@@ -50,14 +50,16 @@ impl ExecutionStepInfo<&Instruction> {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ScheduledStep {
+/// One transition of a given state: a process step, or a message delivery on
+/// one of the pending links of that state (in their sorted order).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScheduledStep {
     Program(usize),
-    Deliver(ChannelLinkKey),
+    Deliver(usize),
 }
 
 fn str_to_expr_error(pos: Option<Pos>) -> impl Fn(String) -> AlthreadError {
-    return move |msg| AlthreadError::new(ErrorType::ExpressionError, pos.clone(), msg);
+    move |msg| AlthreadError::new(ErrorType::ExpressionError, pos.clone(), msg)
 }
 
 #[derive(Debug, PartialEq, Clone, Serialize)]
@@ -90,7 +92,7 @@ pub struct DeliverInfo {
 
 #[derive(Debug, PartialEq, Clone, Serialize)]
 pub enum GlobalAction {
-    StartProgram(String, usize, Literal, Option<usize>, Option<Pos>),
+    StartProgram(String, usize, Literal, Option<Pos>),
     Print(String),
     Write(String),
     Send(SendInfo),
@@ -109,98 +111,59 @@ pub struct GlobalActions {
     pub end: bool,
 }
 
+/// Whether the scheduler may pick a process.
+#[derive(Debug, Clone, Copy)]
+enum ProcessStatus<'a> {
+    Ready,
+    /// Parked by a random run until one of the dependencies changes.
+    Waiting(&'a WaitDependency),
+    Ended,
+}
+
+/// A process that cannot run any more although it did not reach its end.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BlockedProcess {
+    pub pid: usize,
+    pub name: String,
+    /// The instruction that blocks.
+    pub pos: Option<Pos>,
+    /// What the process waits for, e.g. "shared variable `Ready`".
+    pub waiting_for: Vec<String>,
+}
+
+/// A state of the program. Cloning is cheap: the parts are shared between
+/// states, and copied by the step that changes them.
 #[derive(Debug, Clone)]
 pub struct VM<'a> {
-    pub globals: GlobalMemory,
-    pub channels: Channels,
-    pub running_programs: Vec<RunningProgramState<'a>>,
-    pub programs_code: &'a HashMap<String, ProgramCode>,
-    pub user_funcs: &'a HashMap<String, FunctionDefinition>,
-    pub executable_programs: BTreeSet<usize>, // needs to be sorted to have a deterministic behavior
-    pub always_conditions: &'a Vec<(HashSet<String>, Vec<String>, LocalExpressionNode, Pos)>,
-    pub program_debug_info: &'a HashMap<String, crate::compiler::ProgramDebugInfo>,
+    pub globals: Globals,
+    pub channels: Channels<'a>,
+    /// Indexed by process id.
+    pub running_programs: Vec<Rc<RunningProgramState<'a>>>,
+    pub project: &'a CompiledProject,
 
-    /// The programs that are waiting for a condition to be true
-    /// The condition depends on the global variables that are in the HashSet
-    waiting_programs: BTreeMap<usize, WaitDependency>,
+    /// Same length and order as `running_programs`.
+    status: Vec<ProcessStatus<'a>>,
     next_program_id: usize,
     rng: Rng,
-
-    pub stdlib: Rc<Stdlib>,
 }
 
 impl<'a> VM<'a> {
     pub fn new(compiled_project: &'a CompiledProject) -> Self {
         Self {
-            globals: compiled_project.global_memory.clone(),
+            globals: Globals::new(&compiled_project.global_memory),
             channels: Channels::new(),
             running_programs: Vec::new(),
-            executable_programs: BTreeSet::new(),
-            programs_code: &compiled_project.programs_code,
-            user_funcs: &compiled_project.user_functions,
-            always_conditions: &compiled_project.always_conditions,
-            program_debug_info: &compiled_project.program_debug_info,
+            project: compiled_project,
+            status: Vec::new(),
             next_program_id: 0,
-            waiting_programs: BTreeMap::new(),
             rng: Rng::new(),
-            stdlib: compiled_project.stdlib.clone(),
         }
     }
 
-    fn process_runtime_actions(&mut self, actions: &[GlobalAction]) -> bool {
-        let mut need_to_check_invariants = false;
-
-        for action in actions {
-            match action {
-                GlobalAction::Wait => {
-                    unreachable!("await action should not be in the list of actions");
-                }
-                GlobalAction::Deliver(_) => {
-                    unreachable!("Deliver is VM-generated and cannot come from a program step")
-                }
-                GlobalAction::Connect(sender_id, sender_channel) => {
-                    if let Some(dependency) = self.waiting_programs.get(sender_id) {
-                        if dependency.channels_connection.contains(sender_channel) {
-                            self.waiting_programs.remove(sender_id);
-                            self.executable_programs.insert(*sender_id);
-                        }
-                    }
-                }
-                GlobalAction::Write(var_name) => {
-                    self.waiting_programs.retain(|prog_id, dependencies| {
-                        if dependencies.variables.contains(var_name) {
-                            self.executable_programs.insert(*prog_id);
-                            return false;
-                        }
-                        true
-                    });
-
-                    need_to_check_invariants = true;
-                }
-                GlobalAction::StartProgram(name, pid, args, caller_program_id, call_site_pos) => {
-                    self.run_program(
-                        name,
-                        *pid,
-                        args.clone(),
-                        *caller_program_id,
-                        call_site_pos.clone(),
-                    );
-                }
-                GlobalAction::EndProgram => {
-                    panic!("EndProgram action should not be in the list of actions");
-                }
-                GlobalAction::Exit => {
-                    self.running_programs.clear();
-                    self.executable_programs.clear();
-                    self.waiting_programs.clear();
-                }
-                GlobalAction::Print(_) => {}
-                GlobalAction::Send(_) => {}
-                GlobalAction::Broadcast(_) => {}
-            }
-        }
-
-        need_to_check_invariants
+    pub fn start(&mut self, seed: u64) {
+        self.rng = Rng::with_seed(seed);
+        self.next_program_id = 1;
+        self.run_program("main", 0, Literal::empty_tuple(), None);
     }
 
     fn run_program(
@@ -208,182 +171,101 @@ impl<'a> VM<'a> {
         program_name: &str,
         pid: usize,
         args: Literal,
-        caller_program_id: Option<usize>,
         call_site_pos: Option<Pos>,
     ) {
-        assert!(
-            self.running_programs.get(pid).is_none(),
-            "program with id {} already exists",
-            pid
-        );
-
-        let mut new_program = RunningProgramState::new(
+        assert_eq!(
+            self.running_programs.len(),
             pid,
-            program_name.to_string(),
-            &self.programs_code[program_name],
-            self.user_funcs,
-            args,
-            self.stdlib.clone(),
+            "process ids are allocated in order"
         );
-
-        // Set the caller context
-        new_program.caller_program_id = caller_program_id;
-        new_program.call_site_pos = call_site_pos;
-
-        self.running_programs.insert(pid, new_program);
-        self.executable_programs.insert(pid);
+        self.running_programs.reserve_exact(1);
+        self.running_programs.push(Rc::new(RunningProgramState::new(
+            self.project,
+            pid,
+            program_name,
+            args,
+            call_site_pos,
+        )));
+        self.status.reserve_exact(1);
+        self.status.push(ProcessStatus::Ready);
     }
 
-    pub fn start(&mut self, seed: u64) {
-        self.rng = Rng::with_seed(seed);
-        self.next_program_id = 1;
-        self.run_program("main", 0, Literal::empty_tuple(), None, None); // No caller for main
+    /// Wake the parked processes whose dependencies match.
+    fn wake(&mut self, is_ready: impl Fn(usize, &WaitDependency) -> bool) {
+        for (pid, status) in self.status.iter_mut().enumerate() {
+            if matches!(status, ProcessStatus::Waiting(dependency) if is_ready(pid, dependency)) {
+                *status = ProcessStatus::Ready;
+            }
+        }
     }
 
-    fn wait_dependencies_satisfied_now(
-        &self,
-        program_id: usize,
-        dependencies: &WaitDependency,
-    ) -> bool {
+    /// Apply the effects of a process step on the other processes. Return true
+    /// when a property over the shared state may have changed.
+    fn process_runtime_actions(&mut self, actions: &[GlobalAction]) -> bool {
+        let mut need_to_check_invariants = false;
+
+        for action in actions {
+            match action {
+                GlobalAction::Wait | GlobalAction::EndProgram => {
+                    unreachable!("{action:?} should not be in the list of actions");
+                }
+                GlobalAction::Deliver(_) => {
+                    unreachable!("Deliver is VM-generated and cannot come from a program step")
+                }
+                GlobalAction::Connect(sender_id, sender_channel) => {
+                    self.wake(|pid, dependency| {
+                        pid == *sender_id && dependency.channels_connection.contains(sender_channel)
+                    });
+                }
+                GlobalAction::Write(var_name) => {
+                    self.wake(|_, dependency| dependency.variables.contains(var_name));
+                    need_to_check_invariants = true;
+                }
+                GlobalAction::StartProgram(name, pid, args, call_site_pos) => {
+                    self.run_program(name, *pid, args.clone(), call_site_pos.clone());
+                    // Invariants can quantify over the running processes.
+                    need_to_check_invariants = true;
+                }
+                GlobalAction::Exit => {
+                    self.running_programs.clear();
+                    self.status.clear();
+                }
+                GlobalAction::Print(_) | GlobalAction::Send(_) | GlobalAction::Broadcast(_) => {}
+            }
+        }
+
+        need_to_check_invariants
+    }
+
+    fn wait_dependencies_satisfied_now(&self, pid: usize, dependencies: &WaitDependency) -> bool {
         dependencies
             .channels_state
             .iter()
-            .any(|channel_name| self.channels.has_buffered_message(program_id, channel_name))
+            .any(|channel_name| self.channels.has_buffered_message(pid, channel_name))
             || dependencies
                 .channels_connection
                 .iter()
-                .any(|channel_name| self.channels.has_connection_from(program_id, channel_name))
+                .any(|channel_name| self.channels.has_connection_from(pid, channel_name))
     }
 
-    pub fn next_random(&mut self) -> AlthreadResult<ExecutionStepInfo> {
-        let mut candidates: Vec<ScheduledStep> = self
-            .executable_programs
-            .iter()
-            .copied()
-            .map(ScheduledStep::Program)
-            .collect();
-
-        candidates.extend(
-            self.channels
-                .pending_links()
-                .into_iter()
-                .map(ScheduledStep::Deliver),
-        );
-
-        if candidates.is_empty() {
-            return Err(self.deadlock_error());
-        }
-
-        let choice_idx = self.rng.usize(0..candidates.len());
-        let choice = candidates.swap_remove(choice_idx);
-
-        let program_id = match choice {
-            ScheduledStep::Program(pid) => pid,
-            ScheduledStep::Deliver(link) => return Ok(self.step_delivery(link).into_owned()),
-        };
-
-        let program = self
-            .running_programs
-            .get_mut(program_id)
-            .expect("program is executable but not found in running programs");
-
-        let mut exec_info = ExecutionStepInfo {
-            prog_name: program.name.clone(),
-            prog_id: program_id,
-            instructions: Vec::new(),
-            actions: Vec::new(),
-            invariant_error: Ok(0),
-        };
-
-        let (actions, executed_instructions) = program.next_global(
-            &mut self.globals,
-            &mut self.channels,
-            &mut self.next_program_id,
-        )?;
-        // maybe should be replace to avoid recurrent calls
-        if actions.wait {
-            if !actions.actions.is_empty() {
-                return Err(AlthreadError::new(
-                    ErrorType::RuntimeError,
-                    None,
-                    "A process reached `wait` after producing global actions in the same step. Wait guards must stay side-effect free, and successful wait branches must complete before a later wait is reported.".to_string(),
-                ));
-            }
-
-            let dependencies = match &self
-                .running_programs
-                .get(program_id)
-                .expect("program is waiting but not found in running programs")
-                .current_instruction()
-                .expect("waiting on no instruction")
-                .control
-            {
-                InstructionType::WaitStart { dependencies, .. } => dependencies.clone(),
-                _ => unreachable!("waiting on an instruction that is not a WaitStart instruction"),
-            };
-
-            if self.wait_dependencies_satisfied_now(program_id, &dependencies) {
-                return self.next_random();
-            }
-
-            self.executable_programs.remove(&program_id);
-            self.waiting_programs.insert(program_id, dependencies);
-            return self.next_random();
-        }
-
-        let need_to_check_invariants = self.process_runtime_actions(&actions.actions);
-        if actions.end {
-            let remove_id = program_id;
-            self.executable_programs.remove(&remove_id);
-            self.waiting_programs.remove(&remove_id);
-        }
-
-        // TODO this method should be modified so eventually violation generate an error,
-        // for example by having a encounterd eventually counter, if the final VM's counter is == 0 no block validated eventually and path is wrong
-        if need_to_check_invariants {
-            exec_info.invariant_error = self.check_invariants();
-        }
-
-        exec_info.instructions = executed_instructions;
-        exec_info.actions = actions.actions;
-
-        Ok(exec_info)
-    }
-
-    pub fn next_step_pid(&mut self, pid: usize) -> AlthreadResult<Option<ExecutionStepInfo>> {
-        Ok(self
-            .step_program(pid, true)?
-            .map(ExecutionStepInfo::into_owned))
-    }
-
-    fn step_program(
+    /// Run one transition of process `pid`. Return its actions, and whether
+    /// invariants must be checked, or None if the process has ended or blocks.
+    ///
+    /// This is the only place where a process executes. Without `instructions`,
+    /// the actions carry no message contents (see `RunningProgramState::next_global`).
+    fn step_process(
         &mut self,
         pid: usize,
-        check_invariants: bool,
-    ) -> AlthreadResult<Option<ExecutionStepInfo<&'a Instruction>>> {
-        let program = self
-            .running_programs
-            .get_mut(pid)
-            .expect("program is executable but not found in running programs");
-
-        if program.has_terminated() {
-            return Ok(None);
-        }
-
-        let mut exec_info = ExecutionStepInfo {
-            prog_name: program.name.clone(),
-            prog_id: pid,
-            instructions: Vec::new(),
-            actions: Vec::new(),
-            invariant_error: Ok(0),
-        };
-
-        let (actions, executed_instructions) = program.next_global_borrowed(
+        instructions: Option<&mut Vec<&'a Instruction>>,
+    ) -> AlthreadResult<Option<(Vec<GlobalAction>, bool)>> {
+        let program = Rc::make_mut(&mut self.running_programs[pid]);
+        let actions = program.next_global(
             &mut self.globals,
             &mut self.channels,
             &mut self.next_program_id,
+            instructions,
         )?;
-        // maybe should be replace to avoid recurrent calls
+
         if actions.wait {
             if !actions.actions.is_empty() {
                 return Err(AlthreadError::new(
@@ -392,415 +274,365 @@ impl<'a> VM<'a> {
                     "A process reached `wait` after producing global actions in the same step. Wait guards must stay side-effect free, and successful wait branches must complete before a later wait is reported.".to_string(),
                 ));
             }
-
-            let dependencies = match &self
-                .running_programs
-                .get(pid)
-                .expect("program is waiting but not found in running programs")
-                .current_instruction()
-                .expect("waiting on no instruction")
-                .control
-            {
-                InstructionType::WaitStart { dependencies, .. } => dependencies.clone(),
-                _ => unreachable!("waiting on an instruction that is not a WaitStart instruction"),
+            let InstructionType::WaitStart { dependencies, .. } =
+                &program.current_instruction()?.control
+            else {
+                unreachable!("waiting on an instruction that is not a WaitStart instruction")
             };
-
-            if self.wait_dependencies_satisfied_now(pid, &dependencies) {
-                return self.step_program(pid, check_invariants);
+            if !self.wait_dependencies_satisfied_now(pid, dependencies) {
+                self.status[pid] = ProcessStatus::Waiting(dependencies);
             }
-
-            self.executable_programs.remove(&pid);
-            self.waiting_programs.insert(pid, dependencies);
             return Ok(None);
         }
 
         let need_to_check_invariants = self.process_runtime_actions(&actions.actions);
         if actions.end {
-            let remove_id = pid;
-            self.executable_programs.remove(&remove_id);
-            self.waiting_programs.remove(&remove_id);
-        }
-
-        exec_info.instructions = executed_instructions;
-        exec_info.actions = actions.actions;
-        if check_invariants && need_to_check_invariants {
-            exec_info.invariant_error = self.check_invariants();
-        }
-
-        Ok(Some(exec_info))
-    }
-
-    pub fn get_program(&self, pid: usize) -> &RunningProgramState<'_> {
-        self.running_programs.get(pid).expect("program not found")
-    }
-
-    /**
-     * List all the next possible state of the VM
-     */
-    pub fn next(
-        &self,
-    ) -> AlthreadResult<Vec<(String, usize, Vec<Instruction>, Vec<GlobalAction>, VM<'a>)>> {
-        Ok(self
-            .successors()?
-            .into_iter()
-            .map(|(_, step, vm)| {
-                let step = step.into_owned();
-                (
-                    step.prog_name,
-                    step.prog_id,
-                    step.instructions,
-                    step.actions,
-                    vm,
-                )
-            })
-            .collect())
-    }
-
-    pub(crate) fn successors_lightweight(&self) -> AlthreadResult<Vec<(ScheduledStep, Self)>> {
-        if self.running_programs.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut successors = Vec::new();
-        for &pid in &self.executable_programs {
-            if self.waiting_programs.contains_key(&pid) {
-                continue;
-            }
-            let mut vm = self.clone();
-            if vm.step_program_lightweight(pid)? {
-                successors.push((ScheduledStep::Program(pid), vm));
+            if let Some(status) = self.status.get_mut(pid) {
+                *status = ProcessStatus::Ended;
             }
         }
-        if self.channels.has_pending_deliveries() {
-            for link in self.channels.pending_links() {
-                let mut vm = self.clone();
-                vm.step_delivery_lightweight(link.clone());
-                successors.push((ScheduledStep::Deliver(link), vm));
-            }
-        }
-        Ok(successors)
+        Ok(Some((actions.actions, need_to_check_invariants)))
     }
 
-    fn step_program_lightweight(&mut self, pid: usize) -> AlthreadResult<bool> {
-        let program = self
-            .running_programs
-            .get_mut(pid)
-            .expect("program is executable but not found in running programs");
-
-        if program.has_terminated() {
-            return Ok(false);
-        }
-
-        let actions = program.next_global_lightweight(
-            &mut self.globals,
-            &mut self.channels,
-            &mut self.next_program_id,
-        )?;
-        if actions.wait {
-            if !actions.actions.is_empty() {
-                return Err(AlthreadError::new(
-                    ErrorType::RuntimeError,
-                    None,
-                    "A process reached `wait` after producing global actions in the same step. Wait guards must stay side-effect free, and successful wait branches must complete before a later wait is reported.".to_string(),
-                ));
-            }
-
-            let dependencies = match &self
-                .running_programs
-                .get(pid)
-                .expect("program is waiting but not found in running programs")
-                .current_instruction()
-                .expect("waiting on no instruction")
-                .control
-            {
-                InstructionType::WaitStart { dependencies, .. } => dependencies.clone(),
-                _ => unreachable!("waiting on an instruction that is not a WaitStart instruction"),
-            };
-
-            if self.wait_dependencies_satisfied_now(pid, &dependencies) {
-                return self.step_program_lightweight(pid);
-            }
-
-            self.executable_programs.remove(&pid);
-            self.waiting_programs.insert(pid, dependencies);
-            return Ok(false);
-        }
-
-        self.process_runtime_actions(&actions.actions);
-        if actions.end {
-            self.executable_programs.remove(&pid);
-            self.waiting_programs.remove(&pid);
-        }
-
-        Ok(true)
-    }
-
-    fn step_delivery_lightweight(&mut self, link: ChannelLinkKey) {
-        let delivery_info = self
+    /// Deliver one message, and wake the receiver if it waits for it.
+    fn step_delivery(&mut self, link: usize) -> channels::DeliveryInfo<'a> {
+        let delivery = self
             .channels
-            .deliver_one(link)
+            .deliver(link)
             .expect("pending link must have a deliverable message");
-
-        if let Some(dependency) = self.waiting_programs.get(&delivery_info.to.program_id) {
-            if dependency
-                .channels_state
-                .contains(&delivery_info.to.channel_name)
-            {
-                self.waiting_programs.remove(&delivery_info.to.program_id);
-                self.executable_programs.insert(delivery_info.to.program_id);
-            }
-        }
+        self.wake(|pid, dependency| {
+            pid == delivery.to_program_id
+                && dependency.channels_state.contains(delivery.to_channel_name)
+        });
+        delivery
     }
 
-    pub(crate) fn successors(
+    fn process_name(&self, pid: usize) -> String {
+        self.running_programs
+            .get(pid)
+            .map_or_else(|| format!("PID_{pid}"), |p| p.name.to_string())
+    }
+
+    fn delivery_step_info(
         &self,
-    ) -> AlthreadResult<Vec<(ScheduledStep, ExecutionStepInfo<&'a Instruction>, Self)>> {
-        if self.running_programs.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut successors = Vec::new();
-        for &pid in &self.executable_programs {
-            if self.waiting_programs.contains_key(&pid) {
-                continue;
-            }
-            let step = ScheduledStep::Program(pid);
-            let mut vm = self.clone();
-            if let Some(info) = vm.advance(&step)? {
-                successors.push((step, info, vm));
-            }
-        }
-        if self.channels.has_pending_deliveries() {
-            for link in self.channels.pending_links() {
-                let step = ScheduledStep::Deliver(link);
-                let mut vm = self.clone();
-                if let Some(info) = vm.advance(&step)? {
-                    successors.push((step, info, vm));
-                }
-            }
-        }
-        Ok(successors)
-    }
-
-    pub(crate) fn advance(
-        &mut self,
-        step: &ScheduledStep,
-    ) -> AlthreadResult<Option<ExecutionStepInfo<&'a Instruction>>> {
-        match step {
-            ScheduledStep::Program(pid) => self.step_program(*pid, false),
-            ScheduledStep::Deliver(link) => Ok(Some(self.step_delivery(link.clone()))),
-        }
-    }
-
-    fn step_delivery(&mut self, link: ChannelLinkKey) -> ExecutionStepInfo<&'a Instruction> {
-        let delivery_info = self
-            .channels
-            .deliver_one(link)
-            .expect("pending link must have a deliverable message");
-
-        if let Some(dependency) = self.waiting_programs.get(&delivery_info.to.program_id) {
-            if dependency
-                .channels_state
-                .contains(&delivery_info.to.channel_name)
-            {
-                self.waiting_programs.remove(&delivery_info.to.program_id);
-                self.executable_programs.insert(delivery_info.to.program_id);
-            }
-        }
-
-        let from_name = self
-            .running_programs
-            .get(delivery_info.from_program_id)
-            .map(|p| p.name.clone())
-            .unwrap_or_else(|| format!("PID_{}", delivery_info.from_program_id));
-        let to_name = self
-            .running_programs
-            .get(delivery_info.to.program_id)
-            .map(|p| p.name.clone())
-            .unwrap_or_else(|| format!("PID_{}", delivery_info.to.program_id));
-
-        let (sender_id, sender_clock) = channels::message_trace_id(&delivery_info.message)
-            .unwrap_or((delivery_info.from_program_id, 0));
-
+        delivery: channels::DeliveryInfo<'a>,
+    ) -> ExecutionStepInfo<&'a Instruction> {
         ExecutionStepInfo {
             prog_name: format!(
                 "__deliver__ {}#{}",
-                delivery_info.to.channel_name, delivery_info.to.program_id
+                delivery.to_channel_name, delivery.to_program_id
             ),
-            prog_id: delivery_info.to.program_id,
+            prog_id: delivery.to_program_id,
             instructions: Vec::new(),
-            invariant_error: Ok(0),
-            actions: vec![GlobalAction::Deliver(crate::vm::DeliverInfo {
-                from: crate::vm::ProcessInfo {
-                    process_id: sender_id,
-                    process_name: from_name,
+            invariant_error: Ok(()),
+            actions: vec![GlobalAction::Deliver(DeliverInfo {
+                from: ProcessInfo {
+                    process_id: delivery.message.sender,
+                    process_name: self.process_name(delivery.from_program_id),
                 },
-                to: crate::vm::ProcessInfo {
-                    process_id: delivery_info.to.program_id,
-                    process_name: to_name,
+                to: ProcessInfo {
+                    process_id: delivery.to_program_id,
+                    process_name: self.process_name(delivery.to_program_id),
                 },
-                channel_name: delivery_info.to.channel_name,
-                message: delivery_info.message,
-                sender_clock,
+                channel_name: delivery.to_channel_name.to_string(),
+                message: delivery.message.payload.as_ref().clone(),
+                sender_clock: delivery.message.clock,
             })],
         }
     }
 
-    pub fn deadlock_error(&self) -> AlthreadError {
-        let mut details: Vec<String> = self
-            .waiting_programs
-            .iter()
-            .map(|(id, dep)| {
-                let (name, line) = self
-                    .running_programs
-                    .get(*id)
-                    .map(|program| {
-                        let line = program
-                            .current_instruction()
-                            .ok()
-                            .and_then(|inst| inst.pos.as_ref())
-                            .map_or(0, |pos| pos.line());
-                        (program.name.as_str(), line)
-                    })
-                    .unwrap_or(("unknown", 0));
-                format!("-{name}#{id} at line {line}: {dep:?}")
-            })
-            .collect();
+    /// Execute one scheduled step and describe it. Return None if the process
+    /// has ended or blocks.
+    fn step(
+        &mut self,
+        step: ScheduledStep,
+        check_invariants: bool,
+    ) -> AlthreadResult<Option<ExecutionStepInfo<&'a Instruction>>> {
+        let pid = match step {
+            ScheduledStep::Program(pid) => pid,
+            ScheduledStep::Deliver(link) => {
+                let delivery = self.step_delivery(link);
+                return Ok(Some(self.delivery_step_info(delivery)));
+            }
+        };
+        let prog_name = self.running_programs[pid].name.to_string();
+        let mut instructions = Vec::new();
+        let Some((actions, need_to_check_invariants)) =
+            self.step_process(pid, Some(&mut instructions))?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(ExecutionStepInfo {
+            prog_name,
+            prog_id: pid,
+            instructions,
+            actions,
+            invariant_error: if check_invariants && need_to_check_invariants {
+                self.check_invariants()
+            } else {
+                Ok(())
+            },
+        }))
+    }
 
-        if details.is_empty() {
-            for &id in &self.executable_programs {
-                if let Some(program) = self.running_programs.get(id) {
-                    if program.has_terminated() {
-                        continue;
-                    }
-                    let line = program
-                        .current_instruction()
-                        .ok()
-                        .and_then(|inst| inst.pos.as_ref())
-                        .map_or(0, |pos| pos.line());
-                    details.push(format!("-{}#{} at line {}", program.name, id, line));
-                }
+    /// Every step the scheduler may try. Some processes may turn out to block.
+    fn scheduled_steps(&self) -> impl Iterator<Item = ScheduledStep> + use<'_, 'a> {
+        self.status
+            .iter()
+            .enumerate()
+            .filter(|(_, status)| matches!(status, ProcessStatus::Ready))
+            .map(|(pid, _)| ScheduledStep::Program(pid))
+            .chain((0..self.channels.pending_link_count()).map(ScheduledStep::Deliver))
+    }
+
+    /// The steps to explore from this state: the process that reached its end
+    /// has nothing left to do.
+    fn explored_steps(&self) -> impl Iterator<Item = ScheduledStep> + use<'_, 'a> {
+        self.scheduled_steps().filter(|step| match step {
+            ScheduledStep::Program(pid) => !self.running_programs[*pid].has_terminated(),
+            ScheduledStep::Deliver(_) => true,
+        })
+    }
+
+    pub fn next_random(&mut self) -> AlthreadResult<ExecutionStepInfo> {
+        let mut candidates: Vec<ScheduledStep> = self.scheduled_steps().collect();
+        while !candidates.is_empty() {
+            let choice = self.rng.usize(0..candidates.len());
+            // Keep the order, so that a seed always gives the same execution.
+            if let Some(info) = self.step(candidates.remove(choice), true)? {
+                return Ok(info.into_owned());
             }
         }
+        Err(self.deadlock_error())
+    }
 
-        AlthreadError::new(
-            ErrorType::RuntimeError,
-            None,
-            format!("All programs are waiting, deadlock:\n{}", details.join("\n")),
-        )
+    pub fn next_step_pid(&mut self, pid: usize) -> AlthreadResult<Option<ExecutionStepInfo>> {
+        if self.running_programs[pid].has_terminated() {
+            return Ok(None);
+        }
+        Ok(self
+            .step(ScheduledStep::Program(pid), true)?
+            .map(ExecutionStepInfo::into_owned))
+    }
+
+    /// List all the next possible states of the VM.
+    pub fn next(&self) -> AlthreadResult<Vec<(ExecutionStepInfo, VM<'a>)>> {
+        let mut successors = Vec::new();
+        for step in self.explored_steps() {
+            let mut vm = self.clone();
+            if let Some(info) = vm.step(step, false)? {
+                successors.push((info.into_owned(), vm));
+            }
+        }
+        Ok(successors)
+    }
+
+    /// List all the next possible states, without describing the steps.
+    pub(crate) fn successors(&self) -> AlthreadResult<Vec<(ScheduledStep, Self)>> {
+        let mut successors = Vec::new();
+        for step in self.explored_steps() {
+            let mut vm = self.clone();
+            let enabled = match step {
+                ScheduledStep::Program(pid) => {
+                    let enabled = vm.step_process(pid, None)?.is_some();
+                    // The checker keeps the state: do not keep spare capacity.
+                    if let (true, Some(program)) = (enabled, vm.running_programs.get_mut(pid)) {
+                        Rc::make_mut(program).shrink_to_fit();
+                    }
+                    enabled
+                }
+                ScheduledStep::Deliver(link) => {
+                    vm.step_delivery(link);
+                    true
+                }
+            };
+            if enabled {
+                successors.push((step, vm));
+            }
+        }
+        Ok(successors)
+    }
+
+    /// Execute a step that is enabled in this state and describe it.
+    pub(crate) fn advance(
+        &mut self,
+        step: ScheduledStep,
+    ) -> AlthreadResult<Option<ExecutionStepInfo<&'a Instruction>>> {
+        self.step(step, false)
+    }
+
+    /// Processes that did not reach their end. In a state without successors,
+    /// they are deadlocked.
+    pub fn unfinished_processes(&self) -> AlthreadResult<Vec<BlockedProcess>> {
+        let mut blocked = Vec::new();
+        for (pid, program) in self.running_programs.iter().enumerate() {
+            if program.has_terminated() {
+                continue;
+            }
+            // The process may stop before the `await` that blocks it: run it on
+            // a copy to find the instruction that blocks and its dependencies.
+            let mut vm = self.clone();
+            if matches!(vm.status[pid], ProcessStatus::Ready) {
+                vm.step_process(pid, None)?;
+            }
+            let waiting_for = match vm.status.get(pid) {
+                Some(ProcessStatus::Waiting(dependencies)) => describe_dependencies(dependencies),
+                _ => Vec::new(),
+            };
+            let pos = vm
+                .running_programs
+                .get(pid)
+                .and_then(|program| program.current_instruction().ok())
+                .and_then(|instruction| instruction.pos.clone());
+            blocked.push(BlockedProcess {
+                pid,
+                name: program.name.to_string(),
+                pos,
+                waiting_for,
+            });
+        }
+        Ok(blocked)
+    }
+
+    /// True if some process did not reach its end.
+    pub fn has_unfinished_process(&self) -> bool {
+        self.running_programs
+            .iter()
+            .any(|program| !program.has_terminated())
+    }
+
+    pub fn deadlock_error(&self) -> AlthreadError {
+        match self.unfinished_processes() {
+            Ok(blocked) => {
+                AlthreadError::new(ErrorType::Deadlock, None, deadlock_message(&blocked))
+            }
+            Err(error) => error,
+        }
     }
 
     pub fn is_finished(&self) -> bool {
         self.running_programs.is_empty()
-            || (self.executable_programs.is_empty()
-                && !self.channels.has_pending_deliveries()
-                && self.waiting_programs.is_empty())
+            || (self
+                .status
+                .iter()
+                .all(|status| matches!(status, ProcessStatus::Ended))
+                && !self.channels.has_pending_deliveries())
     }
 
-    pub fn new_memory() -> Memory {
-        Vec::<Literal>::new()
-    }
-
-    pub fn current_state(
-        &self,
-    ) -> (
-        &GlobalMemory,
-        &ChannelsState,
-        Vec<(&Vec<Literal>, usize, usize)>,
-    ) {
-        let local_states = self
-            .running_programs
-            .iter()
-            .map(|prog| prog.current_state())
-            .collect();
-
-        (&self.globals, self.channels.state(), local_states)
-    }
-
-    //42 this checks invariants (the always block conditions)
-    // return OK(1) if all invariants hold
-    pub fn check_invariants(&self) -> AlthreadResult<i32> {
-        for (_deps, read_vars, expr, pos) in self.always_conditions.iter() {
-            //if _deps.contains(&var_name) { //TODO improve by checking if the variable is in the dependencies
-            // Check if the condition is true
-            // create a small memory stack with the value of the variables
-            let mut memory = Vec::with_capacity(read_vars.len());
-            for var_name in read_vars.iter() {
-                if let Some(proc_name) = var_name.strip_prefix("$.procs.") {
-                    let values = self
-                        .running_programs
-                        .iter()
-                        .filter(|p| p.name == proc_name)
-                        .map(|p| Literal::Process(p.name.clone(), p.id))
-                        .collect::<Vec<_>>();
-                    memory.push(Literal::List(
-                        DataType::Process(proc_name.to_string()),
-                        values,
-                    ));
-                } else {
-                    memory.push(
-                        self.globals
-                            .get(var_name)
-                            .expect(format!("global variable '{}' not found", var_name).as_str())
-                            .clone(),
-                    );
-                }
+    /// The index and position of the first `always` condition that does not hold.
+    pub fn violated_invariant(&self) -> AlthreadResult<Option<usize>> {
+        for (index, (_deps, read_vars, expr, pos)) in
+            self.project.always_conditions.iter().enumerate()
+        {
+            // A small memory stack with the value of the variables that are read.
+            let memory: Memory = read_vars
+                .iter()
+                .map(|name| self.read_shared(name))
+                .collect();
+            let condition = expr
+                .eval_with_scope(&memory, read_vars, self)
+                .map_err(|e| {
+                    AlthreadError::new(ErrorType::ExpressionError, Some(pos.clone()), e)
+                })?;
+            if !condition.is_true() {
+                return Ok(Some(index));
             }
-            match expr.eval_with_scope(&memory, read_vars, self) {
-                Ok(cond) => {
-                    if !cond.is_true() {
-                        return Err(AlthreadError::new(
-                            ErrorType::InvariantError,
-                            Some(pos.clone()),
-                            "The invariant is not respected".to_string(),
-                        ));
-                    }
-                }
-                Err(e) => {
-                    return Err(AlthreadError::new(
-                        ErrorType::ExpressionError,
-                        Some(pos.clone()),
-                        e,
-                    ));
-                }
-            }
-
-            //}
         }
+        Ok(None)
+    }
 
-        Ok(1)
+    pub fn check_invariants(&self) -> AlthreadResult<()> {
+        match self.violated_invariant()? {
+            None => Ok(()),
+            Some(index) => Err(AlthreadError::new(
+                ErrorType::InvariantError,
+                Some(self.project.always_conditions[index].3.clone()),
+                "The invariant is not respected".to_string(),
+            )),
+        }
+    }
+
+    /// True if no condition over the shared variables and the set of processes
+    /// can evaluate differently in the two states.
+    pub(crate) fn has_same_shared_state(&self, other: &Self) -> bool {
+        self.globals.is_shared_with(&other.globals)
+            && self.running_programs.len() == other.running_programs.len()
+    }
+
+    /// The value of a shared variable, or the processes listed by `$.procs.name`.
+    fn read_shared(&self, name: &str) -> Literal {
+        match name.strip_prefix("$.procs.") {
+            Some(program) => self.processes_named(program),
+            None => self.globals[name].clone(),
+        }
+    }
+
+    /// The list of processes started from the program `name`.
+    pub fn processes_named(&self, name: &str) -> Literal {
+        Literal::list(
+            DataType::Process(name.to_string()),
+            self.running_programs
+                .iter()
+                .filter(|p| p.name == name)
+                .map(|p| Literal::Process(p.name.into(), p.id))
+                .collect(),
+        )
     }
 }
 
-impl<'a> fmt::Display for VM<'a> {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        writeln!(f, "Globals:")?;
-        for (name, val) in self.globals.iter() {
-            writeln!(f, "  {}: {}", name, val)?;
-        }
-        writeln!(f, "'main' stack:")?;
-        /*for val in self.running_programs.get(&0).expect("no program is not running, cannot print the VM").memory.iter() {
-            writeln!(f," - {}", val)?;
-        }*/
-        Ok(())
+fn describe_dependencies(dependencies: &WaitDependency) -> Vec<String> {
+    fn sorted<'s>(names: &'s HashSet<String>, what: &'s str) -> impl Iterator<Item = String> + 's {
+        names
+            .iter()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .map(move |name| format!("{what} `{name}`"))
     }
+    sorted(&dependencies.channels_state, "a message on channel")
+        .chain(sorted(
+            &dependencies.channels_connection,
+            "a connection of channel",
+        ))
+        .chain(sorted(&dependencies.variables, "shared variable"))
+        .collect()
+}
+
+/// Explain which processes are stuck, where, and what they wait for.
+pub fn deadlock_message(blocked: &[BlockedProcess]) -> String {
+    let mut message = "every remaining process is blocked".to_string();
+    for process in blocked {
+        message.push_str(&format!("\n- {}#{}", process.name, process.pid));
+        if let Some(pos) = &process.pos {
+            message.push_str(&format!(" at line {}", pos.line()));
+        }
+        if !process.waiting_for.is_empty() {
+            message.push_str(&format!(" waits for {}", process.waiting_for.join(" or ")));
+        }
+    }
+    message
 }
 
 impl VM<'_> {
+    /// The scheduling status is not hashed: it follows from the rest of the state.
     fn hash_execution_state<H: Hasher>(&self, state: &mut H) {
         self.globals.hash(state);
-        self.executable_programs.hash(state);
         self.next_program_id.hash(state);
-        // BTreeMap keys are already sorted; dependency sets are checked by equality.
-        self.waiting_programs.len().hash(state);
-        for id in self.waiting_programs.keys() {
-            id.hash(state);
-        }
+        self.running_programs.len().hash(state);
     }
 
     fn same_execution_state(&self, other: &Self) -> bool {
-        self.globals == other.globals
-            && self.executable_programs == other.executable_programs
-            && self.waiting_programs == other.waiting_programs
-            && self.next_program_id == other.next_program_id
+        self.next_program_id == other.next_program_id
+            && self.running_programs.len() == other.running_programs.len()
+            && std::ptr::eq(self.project, other.project)
+            && self.globals == other.globals
+            && self.status.iter().zip(&other.status).all(|statuses| {
+                matches!(
+                    statuses,
+                    (ProcessStatus::Ready, ProcessStatus::Ready)
+                        | (ProcessStatus::Ended, ProcessStatus::Ended)
+                        | (ProcessStatus::Waiting(_), ProcessStatus::Waiting(_))
+                )
+            })
     }
 }
 
@@ -817,41 +649,50 @@ impl PartialEq for VM<'_> {
         self.same_execution_state(other)
             && self.channels == other.channels
             && self.running_programs == other.running_programs
-            && (std::ptr::eq(self.programs_code, other.programs_code)
-                || self.programs_code == other.programs_code)
     }
 }
 
 impl Eq for VM<'_> {}
 
 /// State identity within one compiled project, ignoring message trace metadata.
-pub(crate) struct CheckerState<'a>(pub(crate) Rc<VM<'a>>);
+/// The hash is stored because tables hash their keys again when they grow.
+pub(crate) struct CheckerState<'a> {
+    hash: u64,
+    vm: Rc<VM<'a>>,
+}
+
+impl<'a> CheckerState<'a> {
+    pub(crate) fn new(vm: Rc<VM<'a>>) -> Self {
+        let mut hasher = crate::checker::fxhash::FxHasher::default();
+        vm.hash_execution_state(&mut hasher);
+        vm.channels.hash_execution_state(&mut hasher);
+        for program in &vm.running_programs {
+            program.hash_execution_state(&mut hasher);
+        }
+        Self {
+            hash: hasher.finish(),
+            vm,
+        }
+    }
+}
 
 impl Hash for CheckerState<'_> {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        let vm = &self.0;
-        vm.hash_execution_state(state);
-        vm.channels.hash_execution_state(state);
-        vm.running_programs.len().hash(state);
-        for program in &vm.running_programs {
-            program.hash_execution_state(state);
-        }
+        self.hash.hash(state);
     }
 }
 
 impl PartialEq for CheckerState<'_> {
     fn eq(&self, other: &Self) -> bool {
-        let left = &self.0;
-        let right = &other.0;
-        std::ptr::eq(left.programs_code, right.programs_code)
-            && left.same_execution_state(right)
-            && left.channels.same_execution_state(&right.channels)
-            && left.running_programs.len() == right.running_programs.len()
-            && left
+        self.hash == other.hash
+            && self.vm.same_execution_state(&other.vm)
+            && self.vm.channels.same_execution_state(&other.vm.channels)
+            && self
+                .vm
                 .running_programs
                 .iter()
-                .zip(&right.running_programs)
-                .all(|(left, right)| left.same_execution_state(right))
+                .zip(&other.vm.running_programs)
+                .all(|(left, right)| Rc::ptr_eq(left, right) || left.same_execution_state(right))
     }
 }
 
@@ -887,8 +728,7 @@ mod tests {
 
     fn step_program_to_wait_start(vm: &mut VM<'_>, pid: usize) {
         loop {
-            let instruction = vm
-                .get_program(pid)
+            let instruction = vm.running_programs[pid]
                 .current_instruction()
                 .unwrap()
                 .control
@@ -903,18 +743,11 @@ mod tests {
     fn deliver_pending_message(vm: &mut VM<'_>, to_pid: usize, to_channel: &str) {
         let link = vm
             .channels
-            .pending_links()
-            .into_iter()
-            .find(|(_, _, pid, channel)| *pid == to_pid && channel == to_channel)
+            .pending_deliveries()
+            .keys()
+            .position(|(_, _, pid, channel)| *pid == to_pid && *channel == to_channel)
             .unwrap();
-        vm.channels.deliver_one(link).unwrap();
-
-        if let Some(dependency) = vm.waiting_programs.get(&to_pid) {
-            if dependency.channels_state.contains(to_channel) {
-                vm.waiting_programs.remove(&to_pid);
-                vm.executable_programs.insert(to_pid);
-            }
-        }
+        vm.step_delivery(link);
     }
 
     #[test]
@@ -939,9 +772,14 @@ main {
         let mut vm = compile_vm(source);
         step_program_to_wait_start(&mut vm, 0);
 
-        let program = vm.running_programs.get_mut(0).unwrap();
-        let (actions, executed_instructions) = program
-            .next_global(&mut vm.globals, &mut vm.channels, &mut vm.next_program_id)
+        let mut executed_instructions = Vec::new();
+        let actions = Rc::make_mut(&mut vm.running_programs[0])
+            .next_global(
+                &mut vm.globals,
+                &mut vm.channels,
+                &mut vm.next_program_id,
+                Some(&mut executed_instructions),
+            )
             .unwrap();
 
         assert!(actions.wait);
@@ -984,8 +822,7 @@ main {
         let step = vm.next_step_pid(0).unwrap();
 
         assert!(step.is_some());
-        assert!(vm.executable_programs.contains(&0));
-        assert!(!vm.waiting_programs.contains_key(&0));
+        assert!(matches!(vm.status[0], ProcessStatus::Ready));
         assert!(step
             .as_ref()
             .unwrap()
@@ -1087,25 +924,24 @@ main {
         let mut observed_actions = Vec::new();
         let mut blocked = false;
         for _ in 0..4 {
-            match vm.next_step_pid(0).unwrap() {
-                Some(step) => observed_actions.extend(step.actions),
-                None => {
-                    blocked = true;
-                    break;
-                }
+            if let Some(step) = vm.next_step_pid(0).unwrap() {
+                observed_actions.extend(step.actions);
+            } else {
+                blocked = true;
+                break;
             }
         }
 
         assert!(blocked);
-        assert!(vm.waiting_programs.contains_key(&0));
+        assert!(matches!(vm.status[0], ProcessStatus::Waiting(_)));
         assert!(!observed_actions.iter().any(|action| matches!(
             action,
             GlobalAction::Print(message) if message == "TAIL tail"
         )));
 
-        let _ = vm.channels.send(
+        vm.channels.send(
             0,
-            "block_out".to_string(),
+            "block_out",
             Literal::Tuple(vec![Literal::String("go".to_string())]),
             1,
         );
@@ -1141,82 +977,30 @@ main {
 
     #[test]
     fn deadlock_error_formats_blocked_programs_and_exit_marks_vm_finished() {
-        let deadlock_source = r#"
+        let deadlock_source = r"
 shared { let Ready = false; }
 main {
     await Ready;
 }
-"#;
+";
         let mut vm = compile_vm(deadlock_source);
         assert!(vm.next().unwrap().is_empty());
         assert!(!vm.is_finished());
         let err = vm.deadlock_error();
-        assert!(err.message.contains("deadlock"));
-        assert!(err.message.contains("main#0"));
+        assert!(matches!(err.error_type, ErrorType::Deadlock));
+        assert!(
+            err.message
+                .contains("main#0 at line 4 waits for shared variable `Ready`"),
+            "{}",
+            err.message
+        );
 
         // After hitting wait in next_random, deadlock error is returned without panicking.
         let random_err = vm.next_random().unwrap_err();
-        assert!(random_err.message.contains("deadlock"));
+        assert_eq!(random_err.message, err.message);
 
-        // GlobalAction::Exit must clear executable and waiting sets so is_finished() is true.
+        // GlobalAction::Exit removes every process, so the VM is finished.
         vm.process_runtime_actions(&[GlobalAction::Exit]);
         assert!(vm.is_finished());
-    }
-}
-
-#[derive(Serialize)]
-struct SerializableRunningProgramStateForJs<'b> {
-    pid: usize,
-    name: &'b str,
-    memory: &'b Vec<Literal>,   // The program's stack
-    instruction_pointer: usize, // The program's PC
-    clock: usize,               // Program's logical clock (if you have one)
-    line: usize,                // Current line number
-                                // Add any other per-program fields you want to expose
-}
-
-impl<'a> Serialize for VM<'a> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        let (globals, channels, _locals) = self.current_state();
-
-        // Number of fields in the serialized VM struct
-        let mut s = serializer.serialize_struct("VM_JS", 6)?; // Using "VM_JS" for clarity
-
-        s.serialize_field("globals", globals)?;
-        s.serialize_field("channels", channels)?;
-
-        let serializable_program_states: Vec<SerializableRunningProgramStateForJs> = self
-            .running_programs // Iterate over all currently running programs
-            .iter()
-            .map(|prog_state| {
-                let (memory, instruction_pointer, clock) = prog_state.current_state();
-                let line = self
-                    .programs_code
-                    .get(&prog_state.name)
-                    .and_then(|code| code.instructions.get(instruction_pointer))
-                    .and_then(|inst| inst.pos.as_ref())
-                    .map(|pos| pos.line())
-                    .unwrap_or(0);
-
-                SerializableRunningProgramStateForJs {
-                    pid: prog_state.id,
-                    name: &prog_state.name,
-                    memory,
-                    instruction_pointer,
-                    clock,
-                    line,
-                }
-            })
-            .collect();
-
-        s.serialize_field("locals", &serializable_program_states)?;
-        s.serialize_field("pending_deliveries", self.channels.pending_deliveries())?;
-        s.serialize_field("waiting_send", self.channels.waiting_send())?;
-        s.serialize_field("channel_connections", self.channels.connections())?;
-
-        s.end()
     }
 }

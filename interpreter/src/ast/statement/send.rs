@@ -118,14 +118,7 @@ impl InstructionBuilder for Node<SendStatement> {
                 .get(&(state.current_program_name.clone(), channel_name.clone()))
                 .cloned();
 
-            if channel_info.is_none() {
-                state.undefined_channels_mut().insert(
-                    (state.current_program_name.clone(), channel_name.clone()),
-                    (vec![rdatatype], self.pos.clone()),
-                );
-            } else {
-                let (channel_types, pos) = channel_info.unwrap();
-
+            if let Some((channel_types, pos)) = channel_info {
                 if channel_types.len() != tuple.values.len() {
                     return Err(AlthreadError::new(
                         ErrorType::TypeError,
@@ -149,6 +142,11 @@ impl InstructionBuilder for Node<SendStatement> {
                     format!("Channel {}, bound at line {}, expects values of types {}, but {} were given", self.value.channel, pos.line(), channel_types, rdatatype)
                 ));
                 }
+            } else {
+                state.undefined_channels_mut().insert(
+                    (state.current_program_name.clone(), channel_name.clone()),
+                    (vec![rdatatype], self.pos.clone()),
+                );
             }
 
             builder.instructions.push(Instruction {

@@ -44,17 +44,14 @@ mod usage_examples {
 
         // Create a monitor for process with PID 42
         let mut bindings = HashMap::new();
-        bindings.insert(
-            "p".to_string(),
-            Literal::Process("MyProgram".to_string(), 42),
-        );
+        bindings.insert("p".to_string(), Literal::Process("MyProgram".into(), 42));
 
         let monitor = LtlMonitor::new(automaton.initial_states[0], bindings.clone());
 
         // Verify bindings are stored correctly
         assert_eq!(
             monitor.bindings.get("p"),
-            Some(&Literal::Process("MyProgram".to_string(), 42))
+            Some(&Literal::Process("MyProgram".into(), 42))
         );
     }
 
@@ -72,13 +69,13 @@ mod usage_examples {
 
         // Add monitors for different processes
         let mut bindings1 = HashMap::new();
-        bindings1.insert("p".to_string(), Literal::Process("Prog1".to_string(), 1));
+        bindings1.insert("p".to_string(), Literal::Process("Prog1".into(), 1));
         monitoring_state
             .add_monitor(0, &automaton1, bindings1)
             .unwrap();
 
         let mut bindings2 = HashMap::new();
-        bindings2.insert("p".to_string(), Literal::Process("Prog1".to_string(), 2));
+        bindings2.insert("p".to_string(), Literal::Process("Prog1".into(), 2));
         monitoring_state
             .add_monitor(0, &automaton1, bindings2)
             .unwrap();

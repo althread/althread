@@ -30,6 +30,12 @@ pub struct Ast {
     pub import_block: Option<Node<ImportBlock>>,
 }
 
+impl Default for Ast {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Ast {
     pub fn new() -> Self {
         Self {
@@ -123,7 +129,7 @@ impl AstDisplay for Ast {
     fn ast_fmt(&self, f: &mut Formatter, prefix: &Prefix) -> fmt::Result {
         if let Some(import_block) = &self.import_block {
             import_block.ast_fmt(f, prefix)?;
-            writeln!(f, "")?;
+            writeln!(f)?;
         }
 
         if let Some(global_node) = &self.global_block {
@@ -131,12 +137,12 @@ impl AstDisplay for Ast {
             global_node.ast_fmt(f, &prefix.add_branch())?;
         }
 
-        writeln!(f, "")?;
+        writeln!(f)?;
 
         for (condition_name, condition_node) in &self.condition_blocks {
             writeln!(f, "{}{}", prefix, condition_name)?;
             condition_node.ast_fmt(f, &prefix.add_branch())?;
-            writeln!(f, "")?;
+            writeln!(f)?;
             for check_block in &self.check_blocks {
                 writeln!(f, "{}check", prefix)?;
                 for form in &check_block.value.formulas {
@@ -153,7 +159,7 @@ impl AstDisplay for Ast {
             };
             writeln!(f, "{}{}", prefix, process_name)?;
             process_node.ast_fmt(f, &prefix.add_branch())?;
-            writeln!(f, "")?;
+            writeln!(f)?;
         }
 
         for (function_name, (_args, return_type, function_node, is_private)) in
@@ -162,7 +168,7 @@ impl AstDisplay for Ast {
             writeln!(f, "{}", if *is_private { "@private " } else { "" })?;
             writeln!(f, "{}{} -> {}", prefix, function_name, return_type)?;
             function_node.ast_fmt(f, &prefix.add_branch())?;
-            writeln!(f, "")?;
+            writeln!(f)?;
         }
 
         Ok(())

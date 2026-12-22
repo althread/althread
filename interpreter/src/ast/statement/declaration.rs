@@ -114,11 +114,7 @@ fn validate_identifier_rules(
     Ok(())
 }
 
-fn emit_tuple_destructure(
-    builder: &mut InstructionBuilderOk,
-    tuple_offset: usize,
-    pos: &Pos,
-) {
+fn emit_tuple_destructure(builder: &mut InstructionBuilderOk, tuple_offset: usize, pos: &Pos) {
     builder.instructions.push(Instruction {
         control: InstructionType::DestructureTuple { tuple_offset },
         pos: Some(pos.clone()),
@@ -451,7 +447,7 @@ impl AstDisplay for Declaration {
                                 for item in v {
                                     write!(f, "{p}datatype: ")?;
                                     item.fmt(f)?;
-                                    writeln!(f, "")?;
+                                    writeln!(f)?;
                                 }
                             }
                             _ => {
@@ -472,7 +468,7 @@ impl AstDisplay for Declaration {
                                 for item in v {
                                     write!(f, "{p}datatype: ")?;
                                     item.fmt(f)?;
-                                    writeln!(f, "")?;
+                                    writeln!(f)?;
                                 }
                             }
                             _ => {

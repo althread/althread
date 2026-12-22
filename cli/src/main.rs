@@ -82,15 +82,31 @@ pub fn compile_command(cli_args: &CompileCommand) {
 }
 
 pub fn check_command(cli_args: &CheckCommand) {
-    use althread::checker::{
-        ltl::{automaton::BuchiAutomaton, compiled::CompiledLtlExpression, debug},
-        Verdict,
+    use althread::{
+        checker::{
+            ltl::{automaton::BuchiAutomaton, compiled::CompiledLtlExpression, debug},
+            CheckOptions, Property, PropertyKind, PropertyStatus, Verdict,
+        },
+        vm::deadlock_message,
     };
     const CHECK_ERROR: i32 = 3;
 
     fn read_error(error: &dyn Error) -> ! {
         eprintln!("Could not read checker input: {error}");
         exit(CHECK_ERROR);
+    }
+    fn describe(property: &Property) -> String {
+        let block = match property.kind {
+            PropertyKind::DeadlockFreedom => "",
+            PropertyKind::Invariant => "always ",
+            PropertyKind::Ltl => "check ",
+        };
+        let line = property
+            .pos
+            .as_ref()
+            .map(|pos| format!(" (line {})", pos.line()))
+            .unwrap_or_default();
+        format!("{block}{}{line}", property.text())
     }
     let (source, path) = match cli_args.common.input.clone() {
         args::Input::Stdin => {
@@ -163,11 +179,15 @@ pub fn check_command(cli_args: &CheckCommand) {
         }
     }
 
-    let checked = checker::check(&compiled_project, Some(cli_args.max_states as usize))
-        .unwrap_or_else(|e| {
-            e.report(&input_map);
-            exit(CHECK_ERROR);
-        });
+    let options = CheckOptions {
+        max_states: Some(cli_args.max_states as usize),
+        deadlocks: !cli_args.allow_deadlock,
+        on_progress: None,
+    };
+    let checked = checker::check(&compiled_project, options).unwrap_or_else(|e| {
+        e.report(&input_map);
+        exit(CHECK_ERROR);
+    });
 
     if show_all || cli_args.show_state_graph {
         println!("=== State Graph Summary ===");
@@ -187,8 +207,13 @@ pub fn check_command(cli_args: &CheckCommand) {
             );
             4
         }
-        Verdict::Violated { path, cycle_start } => {
-            println!("✗ Property violated");
+        Verdict::Violated {
+            property,
+            path,
+            cycle_start,
+        } => {
+            let property = &checked.properties[property];
+            println!("✗ Property violated: {}", describe(property));
             if !checked.graph.exhaustive {
                 if checked.graph.nodes.len() >= cli_args.max_states as usize {
                     println!(
@@ -218,9 +243,29 @@ pub fn check_command(cli_args: &CheckCommand) {
                 }
             }
             println!("Violation path: {} steps", path.len());
+            if let (PropertyKind::DeadlockFreedom, Some(last)) = (property.kind, path.last()) {
+                match checked.graph.vm(last.to).unfinished_processes() {
+                    Ok(blocked) => println!("Deadlock: {}", deadlock_message(&blocked)),
+                    Err(e) => e.report(&input_map),
+                }
+                println!("If these processes are meant to wait forever, use --allow-deadlock.");
+            }
             1
         }
     };
+
+    println!("\nProperties:");
+    if checked.properties.is_empty() {
+        println!("  none (deadlocks are allowed, and the program has no `always` or `check`)");
+    }
+    for property in &checked.properties {
+        let (mark, note) = match property.status {
+            PropertyStatus::Holds => ("✓", ""),
+            PropertyStatus::Violated => ("✗", ""),
+            PropertyStatus::Unknown => ("?", " - no conclusion"),
+        };
+        println!("  {mark} {}{note}", describe(property));
+    }
 
     println!("\nVerification Statistics:");
     println!("  States explored: {}", checked.graph.nodes.len());
@@ -248,6 +293,25 @@ const PROCESS_PALETTE: [Style; 6] = [
     Style::new().red(),
 ];
 
+fn print_state(vm: &althread::vm::VM) {
+    println!("global: {:?}", vm.globals);
+    for ((pid, channel), messages) in vm.channels.state().iter() {
+        println!("channel {pid},{channel}");
+        for message in messages {
+            println!("  * {message}");
+        }
+    }
+    for program in &vm.running_programs {
+        let (memory, instruction_pointer, _) = program.current_state();
+        let values: Vec<String> = memory.iter().map(ToString::to_string).collect();
+        println!(
+            "{} ({instruction_pointer}): {:?}",
+            program.id,
+            values.join(", ")
+        );
+    }
+}
+
 pub fn run_interactive(
     source: String,
     input_map: HashMap<String, String>,
@@ -263,11 +327,16 @@ pub fn run_interactive(
             exit(1);
         });
         if next_states.is_empty() {
+            if vm.has_unfinished_process() {
+                vm.deadlock_error().report(&input_map);
+                exit(1);
+            }
             println!("No next state");
             return;
         }
 
-        for (idx, (name, pid, insts, actions, nvm)) in next_states.iter().enumerate() {
+        for (idx, (info, nvm)) in next_states.iter().enumerate() {
+            let (insts, actions) = (&info.instructions, &info.actions);
             println!("======= VM next ({}) =======", idx);
             let preview_line: String = if let Some(first) = insts.first() {
                 if let Some(pos) = first.pos.as_ref() {
@@ -298,29 +367,9 @@ pub fn run_interactive(
                 }
                 preview.unwrap_or_else(|| "<no instruction>".to_string())
             };
-            println!("{}:{}:{}", name, pid, preview_line);
+            println!("{}:{}:{}", info.prog_name, info.prog_id, preview_line);
 
-            let s = nvm.current_state();
-            println!("global: {:?}", s.0);
-            for ((pid, cname), state) in s.1.iter() {
-                println!("channel {},{}", pid, cname);
-                for v in state.iter() {
-                    println!("  * {}", v);
-                }
-            }
-            for (pid, local_state) in s.2.iter().enumerate() {
-                println!(
-                    "{} ({}): {:?}",
-                    pid,
-                    local_state.1,
-                    local_state
-                        .0
-                        .iter()
-                        .map(|v| format!("{}", v))
-                        .collect::<Vec<String>>()
-                        .join(", ")
-                );
-            }
+            print_state(nvm);
         }
         //read an integer from the user
         let mut selected: i32 = -1;
@@ -332,17 +381,16 @@ pub fn run_interactive(
                 println!("EOF on stdin, exiting interactive mode");
                 return;
             }
-            match input.trim().parse() {
-                Ok(v) => selected = v,
-                Err(_) => {
-                    selected = -1;
-                    continue;
-                }
+            if let Ok(v) = input.trim().parse() {
+                selected = v;
+            } else {
+                selected = -1;
+                continue;
             }
         }
-        let (_name, _pid, _insts, actions, nvm) = next_states.get(selected as usize).unwrap();
+        let (info, nvm) = &next_states[selected as usize];
 
-        for action in actions {
+        for action in &info.actions {
             if let althread::vm::GlobalAction::Print(msg) = action {
                 println!("{}", msg);
             }
@@ -387,6 +435,8 @@ pub fn run_command(cli_args: &RunCommand) {
     }
 
     let mut vm_execution: Vec<althread::vm::VM> = Vec::new();
+    // The states contain `Rc`s, but are never modified once they are in the set.
+    #[allow(clippy::mutable_key_type)]
     let mut vm_set: HashSet<althread::vm::VM> = HashSet::new();
     let mut vm = althread::vm::VM::new(&compiled_project);
 
@@ -402,7 +452,7 @@ pub fn run_command(cli_args: &RunCommand) {
             exit(1);
         });
 
-        for action in info.actions.iter() {
+        for action in &info.actions {
             if let althread::vm::GlobalAction::Print(msg) = action {
                 println!("{}", msg);
             }
@@ -410,23 +460,23 @@ pub fn run_command(cli_args: &RunCommand) {
 
         if cli_args.verbose || cli_args.debug {
             let mut prev_line = 0;
-            for inst in info.instructions.iter() {
-                let line_num = inst.pos.as_ref().map_or(0, |pos| pos.line());
+            for inst in &info.instructions {
+                let line_num = inst
+                    .pos
+                    .as_ref()
+                    .map_or(0, althread::error::SourceSpan::line);
                 if line_num != 0 && prev_line != line_num {
                     println!(
                         "#{}:{} {}",
                         info.prog_id,
                         line_num,
-                        source
-                            .lines()
-                            .nth(line_num - 1)
-                            .unwrap_or_default()
-                            .style(if info.prog_id == 0 {
+                        source.lines().nth(line_num - 1).unwrap_or_default().style(
+                            if info.prog_id == 0 {
                                 MAIN_STYLE
                             } else {
-                                PROCESS_PALETTE
-                                    [(info.prog_id - 1) % PROCESS_PALETTE.len()]
-                            })
+                                PROCESS_PALETTE[(info.prog_id - 1) % PROCESS_PALETTE.len()]
+                            }
+                        )
                     );
                     prev_line = line_num;
                 }
@@ -468,29 +518,9 @@ pub fn run_command(cli_args: &RunCommand) {
     }
 
     if cli_args.verbose {
-        for v in vm_execution.iter() {
+        for v in &vm_execution {
             println!("======= VM step =======");
-            let s = v.current_state();
-            println!("global: {:?}", s.0);
-            for ((pid, cname), state) in s.1.iter() {
-                println!("channel {},{}", pid, cname);
-                for v in state.iter() {
-                    println!("  * {}", v);
-                }
-            }
-            for (pid, local_state) in s.2.iter().enumerate() {
-                println!(
-                    "{} ({}): {:?}",
-                    pid,
-                    local_state.1,
-                    local_state
-                        .0
-                        .iter()
-                        .map(|v| format!("{}", v))
-                        .collect::<Vec<String>>()
-                        .join(", ")
-                );
-            }
+            print_state(v);
         }
     }
 }
@@ -538,26 +568,17 @@ pub fn random_search_command(cli_args: &RandomSearchCommand) {
                 exit(1);
             });
 
-            for action in info.actions.iter() {
+            for action in &info.actions {
                 if let althread::vm::GlobalAction::Print(msg) = action {
                     println!("{}", msg);
                 }
             }
 
-            if info.invariant_error.is_err() {
+            if let Err(error) = info.invariant_error {
                 println!("Error with seed {}:", s);
-                info.invariant_error.unwrap_err().report(&input_map);
+                error.report(&input_map);
                 exit(1);
             }
-            /*match vm.running_programs.iter()
-                    .find(|(id, _)| **id == info.prog_id) {
-                    Some((_, p)) => match p
-                        .current_instruction() {
-                        Some(i) => println!("{}_{}: stopped at {}", info.prog_name, info.prog_id, i),
-                        None => println!("{}_{}: stopped at ?", info.prog_name, info.prog_id),
-                    },
-                None => println!("{}_{}: prog not found", info.prog_name, info.prog_id),
-            }*/
         }
     }
 }
@@ -636,7 +657,7 @@ pub fn add_command(cli_args: &AddCommand) {
             "Local dependency '{}' doesn't need to be added to alt.toml",
             dep_info.url
         );
-        println!("Just use: import {{{}}}] in your code", dep_info.url);
+        println!("Just use: import {{ {}; }} in your code", dep_info.url);
         return;
     }
 

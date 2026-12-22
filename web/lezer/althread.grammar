@@ -1,291 +1,216 @@
-//!precedence
+// The syntax of Althread, to color the code in the editor. It follows the parser
+// of the interpreter (interpreter/src/parser), and accepts a little more: for
+// example, temporal operators in every expression. `pnpm test:lezer` checks it
+// against the examples.
 
 @precedence {
-  member,
-  newArgs,
-  call,
-  ltl_unary,
+  postfix,
   unary,
   times @left,
   plus @left,
+  shift @left,
   rel @left,
-  ternary @right,
-  assign @right,
-  wait_block,
-  forIn,
-  else,
-  range @left,
-  ltl_binary @left,
-  ltl_base,
-  statement @cut
+  eq @left,
+  bit @left,
+  temporal,
+  until @right,
+  logic @left,
+  implies @right,
+  range @right,
+  semicolon,
+  waitCase
 }
 
-//!directives
+@top Project { block* }
 
-PrivateDirective { "@" kw<"private"> }
-
-@top Project { project_block* }
-
-
-project_block {
+block {
+  ImportBlock |
   GlobalBlock |
+  ConditionBlock |
+  CheckBlock |
   MainBlock |
   ProgramBlock |
-  ConditionBlock |
-  FunctionBlock | 
-  ImportBlock
+  FunctionBlock
 }
 
-GlobalBlock  { kw<"shared"> "{" SharedDeclaration* "}" }
-MainBlock    { PrivateDirective? kw<"main"> CodeBlock }
-ProgramBlock { PrivateDirective?kw<"program"> ProgName "(" commaSep<Type> ")" CodeBlock }
-ConditionBlock { Condition FormulaBlock }
-FunctionBlock { PrivateDirective? kw<"fn"> FnName "(" commaSep<Type> ")" ReturnType CodeBlock }
-ImportBlock { kw<"import"> "[" ImportList "]" }
+// ---- Blocks ------------------------------------------------------------------
 
-ImportList { ImportItem ("," ImportItem)* ","? }
-ImportItem { ImportPath (kw<"as"> ImportAlias)? }
-ImportPath { identifier (ImportSlash identifier)* }
+ImportBlock { kw<"import"> "{" ImportItem* "}" }
+ImportItem  { ImportPath (kw<"as"> ImportAlias)? ";" }
+ImportPath  { importSegment (ImportSlash importSegment)* }
 ImportAlias { identifier }
 
-ReturnType {"->" Type}
+GlobalBlock    { kw<"shared"> "{" Declaration* "}" }
+ConditionBlock { kw<"always"> FormulaBlock }
+CheckBlock     { kw<"check"> FormulaBlock }
+FormulaBlock   { "{" (expression ";")* "}" }
 
-Condition {
-  kw<"always"> |
-  kw<"check">
-}
+MainBlock     { kw<"main"> CodeBlock }
+ProgramBlock  { PrivateDirective? kw<"program"> ProgName ParameterList CodeBlock }
+FunctionBlock { PrivateDirective? kw<"fn"> FnName ParameterList "->" Type CodeBlock }
 
-CodeBlock {
-  "{" statement* "}"
-}
-FormulaBlock {
-  "{" (LtlExpression semi)* "}"
-}
+PrivateDirective { "@" contextualKw<"private"> }
+ParameterList    { "(" commaSep<Parameter> ")" }
+Parameter        { variableName ":" Type }
 
-LtlExpression {
-  LtlBinaryExpression |
-  LtlUnaryExpression |
-  LtlIfExpression |
-  LtlForExpression |
-  ParenthesizedLtlExpression |
-  !ltl_base expression
-}
+// ---- Statements --------------------------------------------------------------
 
-LtlBinaryExpression {
-  LtlExpression !ltl_binary (LogicOp<"&&" | "||"> | kw<"until">) LtlExpression
-}
-
-LtlUnaryExpression {
-  !ltl_unary (kw<"always"> | kw<"eventually"> | LogicOp<"!">) LtlExpression
-}
-
-LtlIfExpression {
-  kw<"if"> LtlExpression "{" LtlExpression "}" (!else kw<"else"> "{" LtlExpression "}")?
-}
-
-LtlForExpression {
-  kw<"for"> LocalVariableName kw<"in"> ListExpression "{" LtlExpression "}"
-}
-
-ParenthesizedLtlExpression { "(" LtlExpression ")" }
-
-SharedDeclaration { 
-  (kw<"let"> | kw<"const">)
-  SharedVariableName (":" Type)? ("=" expression)? semi }
+CodeBlock { "{" statement* "}" }
 
 statement {
-  VariableDeclaration |
+  CodeBlock |
+  Declaration |
+  AssignmentStatement |
   ChannelDeclarationStatement |
-  WhileStatement |
-  ForStatement |
-  IfStatement |
+  CallStatement |
   RunStatement |
-  LoopStatement |
-  AtomicStatement |
   SendStatement |
   WaitStatement |
-  CodeBlock |
-  CallStatement | 
-  AssignmentStatement |
+  AtomicStatement |
+  IfStatement |
+  WhileStatement |
+  ForStatement |
+  LoopStatement |
+  BreakLoopStatement |
   ReturnStatement |
-  BreakLoopStatement
+  LabelStatement
 }
 
-
-AssignmentStatement {
-  AssignmentExpression semi
+Declaration {
+  (kw<"let"> | kw<"const">) lvalue (":" Type)? ("=" expression)? ";"
 }
-AssignmentExpression {
-  Variable !assign UpdateOp expression
-}
-Variable { LocalVariableName | SharedVariableName | kw<"self"> }
+lvalue        { variableName | TuplePattern }
+TuplePattern  { "(" commaSep1<lvalue> ")" }
 
-
-//!ReturnStatement
-
-ReturnStatement { kw<"return"> expression? semi}
-
-
-//!BreakLoopStatement
-BreakLoopStatement { (kw<"break"> | kw<"continue">) identifier? semi}
-
-//!assign
-
-//!variabledeclaration
-
-VariableDeclaration {
-  (kw<"let"> | kw<"const">)
-  LocalVariableName (":" Type)? ("=" expression)? semi
-}
-
-//!ChannelDeclarationStatement
+AssignmentStatement { (Variable | MemberExpression) "=" expression ";" }
+CallStatement       { CallExpression ";" }
+RunStatement        { RunExpression ";" }
 
 ChannelDeclarationStatement {
-  kw<"channel"> object_identifier "<"? "(" commaSep<Type> ")" ">"? object_identifier ";"
+  kw<"channel"> ChannelPath "(" commaSep<Type> ")" CompareOp<">"> ChannelPath ";"
+}
+SendStatement { kw<"send"> ChannelPath ArgList ";" }
+
+// `in` is a keyword, but also the usual name of a channel.
+ChannelPath { channelPath ("." ArithOp<"*">)? }
+channelPath { channelPart | channelPath "." channelPart }
+channelPart { identifier | kw<"self"> | kw<"in"> | Dollar }
+
+WaitStatement {
+  kw<"await"> (
+    WaitingBlock |
+    ReceiveExpression ("=>" statement)? (!semicolon ";")? |
+    expression ";"
+  )
+}
+WaitingBlock     { (contextualKw<"seq"> | contextualKw<"first">) "{" WaitingBlockCase+ "}" }
+WaitingBlockCase { (ReceiveExpression | expression) !waitCase ("=>" statement | ";")? }
+
+ReceiveExpression { kw<"receive"> ChannelPath "(" commaSep<variableName> ")" }
+
+AtomicStatement    { (kw<"atomic"> | "@") statement }
+IfStatement        { kw<"if"> expression CodeBlock (kw<"else"> (CodeBlock | IfStatement))? }
+WhileStatement     { kw<"while"> expression CodeBlock }
+ForStatement       { kw<"for"> variableName kw<"in"> expression statement }
+LoopStatement      { kw<"loop"> statement }
+BreakLoopStatement { (kw<"break"> | kw<"continue">) ";" }
+ReturnStatement    { kw<"return"> expression? ";" }
+LabelStatement     { kw<"label"> LabelName ";" }
+
+// ---- Expressions -------------------------------------------------------------
+
+expression {
+  primary |
+  IfExpression |
+  QuantifiedExpression |
+  UnaryExpression |
+  BinaryExpression |
+  TemporalExpression |
+  RangeExpression
 }
 
-//!whilestatement
-
-WhileStatement {
-  kw<"while"> expression CodeBlock
-}
-//!ForStatement
-
-ForStatement {
-  kw<"for"> LocalVariableName kw<"in"> ListExpression CodeBlock
-}
-
-ListExpression  { RangeExpression }
-RangeExpression  {
-	expression !range ("..") expression
-}
-
-
-//!LoopStatement
-
-LoopStatement {
-  kw<"loop"> statement
-}
-
-//!AtomicStatement
-
-AtomicStatement {
-  (kw<"atomic"> | LogicOp<"@">) statement
-}
-
-
-//!ifstatement
-
-IfStatement {
-  kw<"if"> expression CodeBlock (!else kw<"else"> CodeBlock)?
-}
-
-//!RunStatement
-
-RunStatement {
-   RunExpression ";"
-}
-RunExpression { kw<"run"> (ProgName | MemberExpression) ArgList }
-
-//!SendStatement
-
-SendStatement {
-   SendExpression ";"
-}
-SendExpression { kw<"send"> object_identifier ArgList }
-
-//!WaitStatement
-WaitStatement  { kw<"await"> (
-      WaitingBlock 
-    | WaitingBlockCase) }
-
-WaitingBlock {
-    (kw<"seq"> | kw<"first">) "{" WaitingBlockCase* "}"
-}
-WaitingBlockCase { 
-   (ReceiveExpression | expression)
-   (";" | ("=>" statement)) 
-}
-
-ReceiveExpression { kw<"receive"> object_identifier? pattern_list (!wait_block "=>" statement)? }
-
-object_identifier { (Variable "." object_identifier) | Variable }
-
-pattern_list { "(" pattern ("," pattern)* ")" }
-
-pattern { LocalVariableName | Literal }
-
-//!CallStatement
-
-CallStatement {
-   CallExpression ";"
-}
-CallExpression {
-  (FnName | MemberExpression) ArgList
-}
-
-MemberExpression {
-  // case 1: a.b.c…   (recurse on MemberExpression)
-  MemberExpression "." identifier
-| // case 2: x.y     (simple identifier)
-  identifier "." identifier
-| // case 3: (….) . z
-  ParenthesizedExpression "." identifier
-}
-
-
-//!expression
-
-expression[@isGroup=Expression] {
+primary {
   Number |
   String |
-  Variable ~arrow |
-  @specialize[@name=BooleanLiteral]<non_global_identifer, "true" | "false"> |
+  BooleanLiteral |
   kw<"null"> |
-  RegExp |
-  UnaryExpression |
+  Variable |
   ParenthesizedExpression |
-  BinaryExpression |
+  TupleExpression |
+  ListExpression |
+  MemberExpression |
   CallExpression |
-  MemberExpression
+  RunExpression
 }
 
-//!expression_misc
-
 ParenthesizedExpression { "(" expression ")" }
+TupleExpression         { "(" expression ("," expression)+ ")" }
+ListExpression          { "[" commaSep<expression> "]" }
+MemberExpression        { primary !postfix "." (PropertyName | Number) }
+CallExpression          { primary !postfix ArgList }
+RunExpression           { kw<"run"> programPath ArgList }
+ArgList                 { "(" commaSep<expression> ")" }
 
-ArgList { "(" commaSep<"..."? expression> ")" }
+programPath { ProgName | programPath "." ProgName }
 
-//!operators
+IfExpression         { kw<"if"> expression ExpressionBlock (kw<"else"> ExpressionBlock)? }
+QuantifiedExpression { (kw<"for"> | kw<"exists">) variableName kw<"in"> expression ExpressionBlock }
+ExpressionBlock      { "{" expression ";"? "}" }
 
 UnaryExpression {
-  !unary (kw<"void"> | kw<"typeof"> | kw<"delete"> | LogicOp<"!"> | ArithOp<"+" | "-">)
-  expression
+  !unary (LogicOp<"!"> | ArithOp<"+" | "-">) expression
 }
 
 BinaryExpression {
-  expression !times (ArithOp<"/"> | ArithOp<"%"> | ArithOp<"*">) expression |
+  expression !times ArithOp<"*" | "/" | "%"> expression |
   expression !plus ArithOp<"+" | "-"> expression |
-  expression !rel CompareOp expression
+  expression !shift BitOp<"<<" | ">>"> expression |
+  expression !rel CompareOp<"<" | ">" | "<=" | ">="> expression |
+  expression !eq CompareOp<"==" | "!="> expression |
+  expression !bit BitOp<"&" | "|"> expression |
+  expression !logic LogicOp<"&&" | "||"> expression |
+  expression !implies "->" expression
 }
 
-
-//!commaSep
-
-commaSep<content> {
-  (content ("," content)*)?
+TemporalExpression {
+  !temporal (kw<"always"> | kw<"eventually">) expression |
+  expression !until kw<"until"> expression
 }
 
+RangeExpression { expression !range ".." expression }
 
-Literal { String | Number }
+// ---- Types and names -----------------------------------------------------------
 
-kw<term> { @specialize[@name={term}]<non_global_identifer, term> }
+Type {
+  TypeName<"bool" | "int" | "float" | "string" | "void"> |
+  TypeName<"list"> "(" Type ")" |
+  TypeName<"tuple"> "(" commaSep<Type> ")" |
+  TypeName<"proc"> "(" programPath ")"
+}
 
-//!semi
+Variable     { variableName | kw<"self"> | Dollar }
+variableName { LocalVariableName | SharedVariableName }
 
-semi { ";" }
+LocalVariableName  { lowercaseIdentifier }
+SharedVariableName { uppercaseIdentifier }
+FnName             { identifier }
+ProgName           { identifier }
+PropertyName       { identifier }
+LabelName          { identifier }
 
-//!skip
+identifier { lowercaseIdentifier | uppercaseIdentifier }
+
+BooleanLiteral { @specialize<lowercaseIdentifier, "true" | "false"> }
+
+TypeName<term>     { @specialize[@name=TypeName]<lowercaseIdentifier, term> }
+kw<term>           { @specialize[@name={term}]<lowercaseIdentifier, term> }
+/// Keywords that can also be the name of something.
+contextualKw<term> { @extend[@name={term}]<lowercaseIdentifier, term> }
+
+commaSep<content>  { commaSep1<content>? }
+commaSep1<content> { content ("," content)* ","? }
+
+// ---- Tokens --------------------------------------------------------------------
 
 @skip { spaces | newline | LineComment | BlockComment }
 
@@ -299,82 +224,36 @@ semi { ";" }
   @else blockCommentContent
 }
 
-FnName { identifier }
-
-ProgName { identifier }
-
-identifier { non_global_identifer | global_identifer }
-
-LocalVariableName { non_global_identifer }
-SharedVariableName { global_identifer }
-
-Type { TypeToken ("(" commaSep<Type> ")")? }
-
 @tokens {
+  identifierTail { (@asciiLetter | @digit | "_")* }
+  lowercaseIdentifier { $[a-z_] identifierTail }
+  uppercaseIdentifier { $[A-Z] identifierTail }
+  Dollar { "$" }
+  // A directory can be a domain, e.g. github.com, or the name of a package.
+  importSegment { @asciiLetter (@asciiLetter | @digit | $[_.\-])* }
 
-  ImportSlash { "/" }
-  
-  // Identifiers
-  identifierChar { @asciiLetter | $[_$\u{a1}-\u{10ffff}] }
-  identifierTail { (identifierChar | @digit)* }
-  
-  non_global_identifer { $[a-z] identifierTail }
-  global_identifer { $[A-Z] identifierTail }
-
-//!numberTokens
-
-  hex { @digit | $[a-fA-F] }
-  
-    Number {
-    (@digit ("_" | @digit)* ("." ("_" | @digit))? | "." @digit ("_" | @digit)*)
-      (("e" | "E") ("+" | "-")? ("_" | @digit)+)? |
-    @digit ("_" | @digit)* "n" |
-    "0x" (hex | "_")+ "n"? |
-    "0b" $[01_]+ "n"? |
-    "0o" $[0-7_]+ "n"?
+  Number {
+    @digit+ ("." @digit+)? |
+    "0" $[xX] $[0-9a-fA-F]+ |
+    "0" $[bB] $[01]+
   }
 
-  @precedence { Number "." }
-
-  TypeToken { "bool" | "int" | "float" | "string" | "proc" | "list" | "tuple" }
-
-//!operatorTokens
+  // The closing quote is optional, to color a string while it is typed.
+  String { '"' (![\\\n"] | "\\" _)* '"'? }
 
   ArithOp<expr> { expr }
+  BitOp<expr> { expr }
   LogicOp<expr> { expr }
+  CompareOp<expr> { expr }
+  ImportSlash { "/" }
 
-  UpdateOp { $[+\-/%*]? "=" }
-
-  CompareOp { ("<" | ">" | "==" | "!=") }
-
-//!regexpTokens
-
-  RegExp { "/" (![/\\\n[] | "\\" ![\n] | "[" (![\n\\\]] | "\\" ![\n])* "]")+ ("/" $[gimsuy]*)? }
-
-//!literalTokens
-
-  "=" "..." "=>"
+  "=" "=>" "->" ".." "@"
   "(" ")" "[" "]" "{" "}"
   "." "," ";" ":"
-  
-//!stringTokens
 
-  String {
-    '"' (![\\\n"] | "\\" _)* '"'? |
-    "'" (![\\\n'] | "\\" _)* "'"?
-  }
-
-  
-//!skippedTokens
-
-  spaces[@export] { $[\u0009 \u000b\u00a0]+ }
-
-  newline[@export] { $[\r\n] }
-
+  spaces { $[ \t\f]+ }
+  newline { $[\r\n] }
   LineComment { "//" ![\n]* }
-  
-  @precedence { LineComment, ImportSlash, "/*", ArithOp<"/"> }
 
-  @precedence { LineComment, ImportSlash, "/*", RegExp }
-  
+  @precedence { LineComment, "/*", ImportSlash, ArithOp<"*" | "/" | "%"> }
 }

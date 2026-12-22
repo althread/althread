@@ -1,0 +1,128 @@
+.timeline {
+	margin: 0;
+	padding: 6px 12px 8px;
+	border: none;
+	border-bottom: 1px solid var(--app-border);
+	min-width: 0;
+	flex-shrink: 0;
+}
+
+.timeline-controls {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+}
+
+.timeline-button {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 26px;
+	height: 26px;
+	padding: 0;
+	border: none;
+	border-radius: 4px;
+	background: none;
+	color: var(--app-text-muted);
+	cursor: pointer;
+}
+
+.timeline-button:hover:not(:disabled) {
+	background: var(--app-surface-hover);
+	color: var(--app-text);
+}
+
+.timeline-button:disabled {
+	opacity: 0.35;
+	cursor: default;
+}
+
+.timeline-track {
+	position: relative;
+	flex: 1;
+	min-width: 60px;
+	display: flex;
+	align-items: center;
+	padding: 0 4px;
+}
+
+.timeline-track input {
+	width: 100%;
+	margin: 0;
+	accent-color: var(--ifm-color-primary);
+	cursor: pointer;
+}
+
+.timeline-track input:disabled {
+	cursor: default;
+}
+
+/* The steps that repeat forever in a counterexample. */
+.timeline-cycle {
+	position: absolute;
+	right: 4px;
+	bottom: -2px;
+	height: 4px;
+	border: 1px solid var(--app-accent-red);
+	border-top: none;
+	pointer-events: none;
+}
+
+.timeline-position {
+	min-width: 48px;
+	text-align: right;
+	font-size: 12px;
+	font-variant-numeric: tabular-nums;
+	color: var(--app-text-muted);
+}
+
+.timeline-step {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	height: 22px;
+	padding: 0 4px;
+	font-size: 12px;
+	white-space: nowrap;
+	overflow: hidden;
+}
+
+.timeline-actor {
+	font-weight: 600;
+	color: var(--ifm-color-primary);
+}
+
+.timeline-code {
+	min-width: 0;
+	padding: 0;
+	border: none;
+	background: none;
+	font-family: var(--app-font-mono);
+	font-size: 12px;
+	color: var(--app-text);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	cursor: pointer;
+}
+
+.timeline-code:hover {
+	text-decoration: underline;
+}
+
+.timeline-muted {
+	color: var(--app-text-soft);
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.timeline-repeat {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	margin-left: auto;
+	color: var(--app-accent-red);
+}
+
+.timeline-repeat .codicon {
+	font-size: 12px;
+}

@@ -130,24 +130,24 @@ pub fn automaton_to_dot(automaton: &BuchiAutomaton, formula_index: usize) -> Str
 
     // States
     for state in &automaton.states {
-        let shape = if !state.acceptance_sets.is_empty() {
-            "doublecircle"
-        } else {
+        let shape = if state.acceptance_sets.is_empty() {
             "circle"
+        } else {
+            "doublecircle"
         };
 
         // Format formulas for label
-        let formulas_str: Vec<String> = state.formulas.iter().map(|f| format_formula(f)).collect();
+        let formulas_str: Vec<String> = state.formulas.iter().map(format_formula).collect();
         let label = if formulas_str.is_empty() {
             "true".to_string()
         } else {
             formulas_str.join("\\n")
         };
 
-        let accept_label = if !state.acceptance_sets.is_empty() {
-            format!(" (acc: {:?})", state.acceptance_sets)
-        } else {
+        let accept_label = if state.acceptance_sets.is_empty() {
             String::new()
+        } else {
+            format!(" (acc: {:?})", state.acceptance_sets)
         };
 
         writeln!(
@@ -189,10 +189,10 @@ pub fn automaton_summary(automaton: &BuchiAutomaton, formula_index: usize) -> St
     for state in &automaton.states {
         let is_initial = automaton.initial_states.contains(&state.id);
         let initial_marker = if is_initial { " [INIT]" } else { "" };
-        let accept_marker = if !state.acceptance_sets.is_empty() {
-            format!(" [ACCEPT: {:?}]", state.acceptance_sets)
-        } else {
+        let accept_marker = if state.acceptance_sets.is_empty() {
             String::new()
+        } else {
+            format!(" [ACCEPT: {:?}]", state.acceptance_sets)
         };
 
         writeln!(
@@ -372,61 +372,6 @@ pub fn format_monitoring_state(
     }
 
     output
-}
-
-/// Log structure for tracking search progress
-#[derive(Debug, Clone)]
-pub struct SearchStep {
-    pub step_number: usize,
-    pub vm_state_id: usize,
-    pub action: SearchAction,
-    pub monitors_summary: String,
-}
-
-#[derive(Debug, Clone)]
-pub enum SearchAction {
-    Expand,
-    Transition {
-        from: usize,
-        to: usize,
-        edge_label: String,
-    },
-    AcceptingCycleFound,
-    Backtrack,
-    TerminalState,
-}
-
-/// Search trace accumulator
-#[derive(Debug, Default)]
-pub struct SearchTrace {
-    pub steps: Vec<SearchStep>,
-}
-
-impl SearchTrace {
-    pub fn new() -> Self {
-        Self { steps: Vec::new() }
-    }
-
-    pub fn add_step(&mut self, step: SearchStep) {
-        self.steps.push(step);
-    }
-
-    pub fn to_string(&self) -> String {
-        let mut output = String::new();
-
-        writeln!(output, "=== Search Trace ===").unwrap();
-        writeln!(output).unwrap();
-
-        for step in &self.steps {
-            writeln!(output, "Step {}:", step.step_number).unwrap();
-            writeln!(output, "  VM State: {}", step.vm_state_id).unwrap();
-            writeln!(output, "  Action: {:?}", step.action).unwrap();
-            writeln!(output, "  Monitors: {}", step.monitors_summary).unwrap();
-            writeln!(output).unwrap();
-        }
-
-        output
-    }
 }
 
 #[cfg(test)]

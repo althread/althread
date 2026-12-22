@@ -19,7 +19,7 @@ mod tests {
 
     fn compile_from_source(source: &str) -> CompiledProject {
         let mut input_map = HashMap::new();
-        input_map.insert("".to_string(), source.to_string());
+        input_map.insert(String::new(), source.to_string());
 
         let ast = crate::parser::parse_ast(source, "").unwrap();
         ast.compile(Path::new(""), StandardFileSystem, &mut input_map)
@@ -64,7 +64,7 @@ mod tests {
 
     #[test]
     fn test_ltl_top_level_for_eventually_violation_on_deadlock() -> AlthreadResult<()> {
-        let source = r#"
+        let source = r"
 shared {
     let Flag: bool = false;
 }
@@ -80,7 +80,7 @@ main {
 check {
     for p in $.procs.Worker { eventually p.reaches(end) };
 }
-"#;
+";
 
         let project = compile_from_source(source);
         let (violations, graph) = check_program(&project, Some(1000))?;
@@ -99,7 +99,7 @@ check {
 
     #[test]
     fn test_ltl_top_level_for_eventually_passes_when_all_end() -> AlthreadResult<()> {
-        let source = r#"
+        let source = r"
 program Worker() {
     // ends immediately
 }
@@ -111,7 +111,7 @@ main {
 check {
     for p in $.procs.Worker { eventually p.reaches(end) };
 }
-"#;
+";
 
         let project = compile_from_source(source);
         let (violations, _graph) = check_program(&project, Some(1000))?;
@@ -121,7 +121,7 @@ check {
 
     #[test]
     fn test_guarded_process_list_at_in_predicate() -> AlthreadResult<()> {
-        let source = r#"
+        let source = r"
 program A() {
     label START;
     let x = 1;
@@ -138,7 +138,7 @@ check {
         eventually $.procs.A.at(0).reaches(end)
     });
 }
-"#;
+";
 
         let project = compile_from_source(source);
         let (violations, _graph) = check_program(&project, Some(1000))?;
@@ -155,7 +155,7 @@ check {
 
     #[test]
     fn test_safety_always_true() -> AlthreadResult<()> {
-        let source = r#"
+        let source = r"
 shared {
     let X: int = 0;
 }
@@ -172,7 +172,7 @@ check {
     // X is always >= 0
     always X >= 0;
 }
-"#;
+";
 
         let project = compile_from_source(source);
         let (violations, _graph) = check_program(&project, Some(1000))?;
@@ -185,7 +185,7 @@ check {
 
     #[test]
     fn test_safety_violation() -> AlthreadResult<()> {
-        let source = r#"
+        let source = r"
 shared {
     let X: int = 0;
 }
@@ -202,7 +202,7 @@ check {
     // This will be violated because X becomes -1
     always X >= 0;
 }
-"#;
+";
 
         let project = compile_from_source(source);
         let (violations, _graph) = check_program(&project, Some(1000))?;
@@ -219,7 +219,7 @@ check {
 
     #[test]
     fn test_eventually_satisfied() -> AlthreadResult<()> {
-        let source = r#"
+        let source = r"
 shared {
     let Done: bool = false;
 }
@@ -235,7 +235,7 @@ main {
 check {
     eventually Done;
 }
-"#;
+";
 
         let project = compile_from_source(source);
         let (violations, _graph) = check_program(&project, Some(1000))?;
@@ -249,7 +249,7 @@ check {
     #[test]
     fn test_eventually_on_partial_graph_does_not_report_frontier_as_terminal() -> AlthreadResult<()>
     {
-        let source = r#"
+        let source = r"
 shared {
     let Step: int = 0;
 }
@@ -266,7 +266,7 @@ main {
 check {
     eventually Step == 2;
 }
-"#;
+";
 
         let project = compile_from_source(source);
         let (violations, graph) = check_program(&project, Some(2))?;
@@ -288,7 +288,7 @@ check {
 
     #[test]
     fn test_eventually_shared_list_updates_are_observed() -> AlthreadResult<()> {
-        let source = r#"
+        let source = r"
 shared {
     let Global = 0..2;
 }
@@ -309,7 +309,7 @@ main {
 check {
     eventually (Global.at(0) == 1 && Global.at(1) == 2);
 }
-"#;
+";
 
         let project = compile_from_source(source);
         let (violations, _graph) = check_program(&project, Some(1000))?;
@@ -322,7 +322,7 @@ check {
 
     #[test]
     fn test_eventually_tuple_process_conjunction_reaches_end() -> AlthreadResult<()> {
-        let source = r#"
+        let source = r"
 shared {
     let Workers : tuple(proc(A), proc(A));
 }
@@ -340,7 +340,7 @@ main {
 check {
     eventually (Workers.0().reaches(end) && Workers.1().reaches(end));
 }
-"#;
+";
 
         let project = compile_from_source(source);
         let (violations, _graph) = check_program(&project, Some(1000))?;
@@ -353,7 +353,7 @@ check {
 
     #[test]
     fn test_eventually_violated() -> AlthreadResult<()> {
-        let source = r#"
+        let source = r"
 shared {
     let Done: bool = false;
 }
@@ -372,7 +372,7 @@ main {
 check {
     eventually Done;
 }
-"#;
+";
 
         let project = compile_from_source(source);
         let (violations, graph) = check_program(&project, Some(1000))?;
@@ -391,7 +391,7 @@ check {
 
     #[test]
     fn test_response_property_satisfied() -> AlthreadResult<()> {
-        let source = r#"
+        let source = r"
 shared {
     let Request: bool = false;
     let Response: bool = false;
@@ -420,7 +420,7 @@ check {
     // Every request eventually gets a response
     always (if Request { eventually Response });
 }
-"#;
+";
 
         let project = compile_from_source(source);
         let (violations, graph) = check_program(&project, Some(1000))?;
@@ -537,7 +537,7 @@ check {
 
     #[test]
     fn test_multiple_formulas() -> AlthreadResult<()> {
-        let source = r#"
+        let source = r"
 shared {
     let X: int = 0;
     let Y: int = 0;
@@ -557,7 +557,7 @@ check {
     always Y >= 0;
     eventually X > 0;
 }
-"#;
+";
 
         let project = compile_from_source(source);
         let (violations, _graph) = check_program(&project, Some(1000))?;
@@ -574,7 +574,7 @@ check {
 
     #[test]
     fn test_implication_property() -> AlthreadResult<()> {
-        let source = r#"
+        let source = r"
 shared {
     let A: bool = false;
     let B: bool = false;
@@ -595,7 +595,7 @@ check {
     // If A then B (both get set together atomically)
     always (if A { B });
 }
-"#;
+";
 
         let project = compile_from_source(source);
         let (violations, _graph) = check_program(&project, Some(1000))?;

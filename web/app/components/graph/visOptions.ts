@@ -13,7 +13,7 @@ interface Swatch {
 interface GraphPalette {
 	nodes: Record<GraphNodeKind, Swatch>;
 	edge: string;
-	violationEdge: string;
+	counterexampleEdge: string;
 }
 
 export const palettes: Record<GraphTheme, GraphPalette> = {
@@ -22,41 +22,56 @@ export const palettes: Record<GraphTheme, GraphPalette> = {
 			normal: { background: "#4a4d52", border: "#7a7f86" },
 			initial: { background: "#2f5f8a", border: "#75beff" },
 			final: { background: "#2e2e32", border: "#a0a0a0" },
-			violation: { background: "#7a2f2f", border: "#f48771" },
+			counterexample: { background: "#7a2f2f", border: "#f48771" },
+			deadlock: { background: "#7d5a00", border: "#ffcc4d" },
 		},
 		edge: "#6b6b6b",
-		violationEdge: "#f48771",
+		counterexampleEdge: "#f48771",
 	},
 	light: {
 		nodes: {
 			normal: { background: "#e6dccf", border: "#a8998a" },
 			initial: { background: "#cfe3f7", border: "#2a6fb0" },
 			final: { background: "#fffaf2", border: "#6f6256" },
-			violation: { background: "#f9d9d4", border: "#c4314b" },
+			counterexample: { background: "#f9d9d4", border: "#c4314b" },
+			deadlock: { background: "#ffe08a", border: "#946200" },
 		},
 		edge: "#b5a796",
-		violationEdge: "#c4314b",
+		counterexampleEdge: "#c4314b",
 	},
 };
 
-/** vis-network style of a node, according to its role and the theme. */
-export function nodeStyle(kind: GraphNodeKind | undefined, theme: GraphTheme) {
-	const swatch = palettes[theme].nodes[kind ?? "normal"];
+/** The legend of the graph, in this order. */
+export const NODE_KIND_LABELS: Record<GraphNodeKind, string> = {
+	initial: "Initial state",
+	counterexample: "Counterexample",
+	deadlock: "Deadlock",
+	final: "End of the program",
+	normal: "Other state",
+};
+
+/** vis-network style of a node. A dashed border tells that successors are hidden. */
+export function nodeStyle(
+	kind: GraphNodeKind,
+	hidden: number,
+	theme: GraphTheme,
+) {
+	const swatch = palettes[theme].nodes[kind];
 	return {
 		color: { ...swatch, highlight: swatch, hover: swatch },
-		size: kind === "initial" || kind === "violation" ? 9 : 7,
+		size: kind === "normal" || kind === "final" ? 7 : 9,
+		shapeProperties: { borderDashes: hidden > 0 ? [3, 3] : false },
 	};
 }
 
 /** vis-network style of an edge. Labels are never drawn: the selected edge is described in a chip. */
-export function edgeStyle(isViolationEdge: boolean, theme: GraphTheme) {
-	const color = isViolationEdge
-		? palettes[theme].violationEdge
+export function edgeStyle(onCounterexample: boolean, theme: GraphTheme) {
+	const color = onCounterexample
+		? palettes[theme].counterexampleEdge
 		: palettes[theme].edge;
 	return {
 		color: { color, highlight: THEME_PRIMARY, hover: THEME_PRIMARY },
-		width: isViolationEdge ? 2 : 1,
-		font: { size: 0 },
+		width: onCounterexample ? 2 : 1,
 	};
 }
 

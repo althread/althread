@@ -365,9 +365,11 @@ mod tests {
             // Check for p and ¬p contradiction
             for f in &state.formulas {
                 if let CompiledLtlExpression::Not(inner) = f {
-                    if state.formulas.contains(inner.as_ref()) {
-                        panic!("State {} has contradiction: both p and ¬p", state.id);
-                    }
+                    assert!(
+                        !state.formulas.contains(inner.as_ref()),
+                        "State {} has contradiction: both p and ¬p",
+                        state.id
+                    );
                 }
             }
         }

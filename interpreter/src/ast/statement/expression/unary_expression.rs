@@ -40,7 +40,7 @@ impl LocalUnaryExpressionNode {
     ) -> AlthreadResult<Self> {
         let e = LocalExpressionNode::from_expression(&un_expression.operand.value, program_stack)?;
         Ok(Self {
-            operator: un_expression.operator.value.clone(),
+            operator: un_expression.operator.value,
             operand: Box::new(e),
         })
     }

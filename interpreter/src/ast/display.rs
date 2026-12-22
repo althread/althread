@@ -41,6 +41,12 @@ impl fmt::Display for Prefix {
         Ok(())
     }
 }
+impl Default for Prefix {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Prefix {
     pub fn new() -> Self {
         Self { prefix: Vec::new() }

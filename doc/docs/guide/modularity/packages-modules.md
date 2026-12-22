@@ -27,9 +27,9 @@ Le fichier `mod.alt` importe et réexporte les composants du module :
 ```althread
 // math/mod.alt
 import {
-    integers,
-    floats,
-    constants
+    integers;
+    floats;
+    constants;
 }
 
 // Réexporter des fonctions spécifiques ou les utiliser directement
@@ -43,7 +43,7 @@ Plutôt que d'importer des fichiers individuels, vous pouvez importer tout le mo
 ```althread
 // main.alt
 import {
-    math  // Importe math/mod.alt et son contenu
+    math;  // Importe math/mod.alt et son contenu
 }
 
 main {
@@ -106,8 +106,8 @@ Vous pouvez importer depuis des paquets distants en utilisant le chemin complet 
 
 ```althread
 import {
-    github.com/lucianmocan/math-alt/algebra/integers,  // Fichier spécifique
-    github.com/lucianmocan/math-alt/algebra            // Module (si il contient mod.alt)
+    github.com/lucianmocan/math-alt/algebra/integers;  // Fichier spécifique
+    github.com/lucianmocan/math-alt/algebra;  // Module (si il contient mod.alt)
 }
 
 main {
@@ -149,15 +149,15 @@ Conformément à la convention de Go, l'identifiant de l'espace de noms correspo
 ```althread
 // Au lieu d'importer de nombreux fichiers individuels
 import {
-    utils/math/integers,
-    utils/math/floats,
-    utils/math/constants,
-    utils/math/geometry
+    utils/math/integers;
+    utils/math/floats;
+    utils/math/constants;
+    utils/math/geometry;
 }
 
 // Importer le module complet
 import {
-    utils/math
+    utils/math;
 }
 ```
 
@@ -205,8 +205,8 @@ althread-cli install
 ```althread
 // main.alt
 import {
-    github.com/lucianmocan/math-alt/algebra,
-    github.com/lucianmocan/math-alt/geometry as geo
+    github.com/lucianmocan/math-alt/algebra;
+    github.com/lucianmocan/math-alt/geometry as geo;
 }
 
 main {

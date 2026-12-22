@@ -21,7 +21,6 @@ pub struct ReceiveStatement {
 
 impl ReceiveStatement {
     pub fn add_dependencies(&self, dependencies: &mut WaitDependency) {
-        dependencies.variables.extend(self.variables.clone());
         dependencies.channels_state.insert(self.channel.clone());
     }
 }
@@ -72,12 +71,12 @@ impl InstructionBuilder for Node<ReceiveStatement> {
                 datatype: channel_types[i].clone(),
                 depth: state.current_stack_depth,
                 declare_pos: Some(pos.clone()),
-            })
+            });
         }
 
         state.program_stack.push(Variable {
             mutable: false,
-            name: "".to_string(),
+            name: String::new(),
             datatype: DataType::Boolean,
             depth: state.current_stack_depth,
             declare_pos: None,
@@ -108,7 +107,10 @@ impl InstructionBuilder for Node<ReceiveStatement> {
         // push default values, by pushing a tuple and the descructuring it
         builder.instructions.push(Instruction {
             control: InstructionType::Push(Literal::Tuple(
-                channel_types.iter().map(|dt| dt.default()).collect(),
+                channel_types
+                    .iter()
+                    .map(super::super::token::datatype::DataType::default)
+                    .collect(),
             )),
             pos: Some(self.pos.clone()),
         });
@@ -132,15 +134,7 @@ impl AstDisplay for ReceiveStatement {
         let pref = prefix.add_branch();
         writeln!(f, "{pref} channel '{}'", self.channel)?;
         let pref = prefix.add_branch();
-        writeln!(
-            f,
-            "{pref} patterns ({})",
-            self.variables
-                .iter()
-                .map(|v| v.clone())
-                .collect::<Vec<String>>()
-                .join(",")
-        )?;
+        writeln!(f, "{pref} patterns ({})", self.variables.clone().join(","))?;
 
         Ok(())
     }

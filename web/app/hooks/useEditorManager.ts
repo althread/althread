@@ -1,128 +1,61 @@
 import type { FileSystemEntry } from "@components/fileexplorer/FileExplorer";
-import { findFileByPath, getPathFromId } from "@utils/fileSystemUtils";
-import { loadFileContent, saveFileContent } from "@utils/storage";
-import { createSignal } from "solid-js";
+import { findEntryById, findFileByPath } from "@utils/fileSystemUtils";
+import { loadSetting, STORAGE_KEYS, saveSetting } from "@utils/storage";
+import { batch, createEffect, createMemo, createSignal } from "solid-js";
 
-export const createEditorManager = (editor: any) => {
-	const [openFiles, setOpenFiles] = createSignal<FileSystemEntry[]>([]);
-	const [activeFile, setActiveFile] = createSignal<FileSystemEntry | null>(
-		null,
+interface SavedTabs {
+	/** The identifiers of the open files. */
+	open: string[];
+	active: string | null;
+}
+
+/**
+ * The open files and the active one. They are kept by identifier, so that moving
+ * or renaming a file does not affect them, and closed when they are deleted.
+ */
+export const createEditorManager = (fileSystem: () => FileSystemEntry[]) => {
+	const saved = loadSetting<SavedTabs>(STORAGE_KEYS.OPEN_FILES, {
+		open: [],
+		active: null,
+	});
+	const [openIds, setOpenIds] = createSignal(saved.open);
+	const [activeId, setActiveId] = createSignal(saved.active);
+
+	const openFiles = createMemo(() =>
+		openIds()
+			.map((id) => findEntryById(fileSystem(), id))
+			.filter((entry) => entry !== null),
+	);
+	/** The last open file replaces the active one when it is closed. */
+	const activeFile = createMemo(
+		() =>
+			openFiles().find((file) => file.id === activeId()) ??
+			openFiles().at(-1) ??
+			null,
 	);
 
-	const handleFileSelect = (
-		path: string,
-		mockFileSystem: FileSystemEntry[],
-	) => {
-		console.log("File selected:", path);
+	createEffect(() =>
+		saveSetting(STORAGE_KEYS.OPEN_FILES, {
+			open: openFiles().map((file) => file.id),
+			active: activeFile()?.id ?? null,
+		}),
+	);
 
-		const file = findFileByPath(mockFileSystem, path);
-		if (file) {
-			// Check if file is already open using ID instead of path
-			const isAlreadyOpen = openFiles().some((f) => f.id === file.id);
-			if (!isAlreadyOpen) {
-				setOpenFiles([...openFiles(), file]);
-			}
-			setActiveFile(file);
+	const openFile = (file: FileSystemEntry) =>
+		batch(() => {
+			if (!openIds().includes(file.id)) setOpenIds([...openIds(), file.id]);
+			setActiveId(file.id);
+		});
 
-			// Check if file is in deps directory (read-only)
-			const isInDeps = path === "deps" || path.startsWith("deps/");
-
-			// Use safe content update
-			if (editor && editor.safeUpdateContent) {
-				const content = loadFileContent(path);
-				editor.safeUpdateContent(content);
-
-				// Set read-only mode for deps files
-				if (editor.setReadOnly) {
-					editor.setReadOnly(isInDeps);
-				}
-
-				editor.updateLanguage?.(path);
-			}
-		}
+	/** Open the file at `path`. Returns false if it does not exist. */
+	const openPath = (path: string): boolean => {
+		const file = findFileByPath(fileSystem(), path);
+		if (file) openFile(file);
+		return file !== null;
 	};
 
-	const handleFileTabClick = (
-		file: FileSystemEntry,
-		mockFileSystem: FileSystemEntry[],
-	) => {
-		setActiveFile(file);
+	const closeFile = (file: FileSystemEntry) =>
+		setOpenIds(openIds().filter((id) => id !== file.id));
 
-		// Use safe content update
-		if (editor && editor.safeUpdateContent) {
-			const filePath = getPathFromId(mockFileSystem, file.id) || file.name;
-			const content = loadFileContent(filePath);
-			editor.safeUpdateContent(content);
-
-			// Check if file is in deps directory (read-only)
-			const isInDeps = filePath === "deps" || filePath.startsWith("deps/");
-
-			// Set read-only mode for deps files
-			if (editor.setReadOnly) {
-				editor.setReadOnly(isInDeps);
-			}
-
-			editor.updateLanguage?.(filePath);
-		}
-	};
-
-	const handleTabClose = (
-		file: FileSystemEntry,
-		mockFileSystem: FileSystemEntry[],
-	) => {
-		// Use ID-based filtering instead of path-based
-		const newOpenFiles = openFiles().filter((f) => f.id !== file.id);
-		setOpenFiles(newOpenFiles);
-
-		// If we closed the active file, switch to another open file or null
-		if (activeFile() && activeFile()!.id === file.id) {
-			const newActiveFile =
-				newOpenFiles.length > 0 ? newOpenFiles[newOpenFiles.length - 1] : null;
-			setActiveFile(newActiveFile);
-
-			if (newActiveFile && editor && editor.safeUpdateContent) {
-				// Load the new active file's content
-				const newFilePath =
-					getPathFromId(mockFileSystem, newActiveFile.id) || newActiveFile.name;
-				const content = loadFileContent(newFilePath);
-				editor.safeUpdateContent(content);
-
-				editor.updateLanguage?.(newFilePath);
-				editor.setReadOnly?.(
-					newFilePath === "deps" || newFilePath.startsWith("deps/"),
-				);
-			}
-		}
-	};
-
-	const createNewFileWithContent = (
-		fileName: string,
-		content: string,
-		onFileOperations: any,
-		mockFileSystem?: () => FileSystemEntry[],
-	) => {
-		// Auto-add .alt extension if not provided
-		if (!fileName.includes(".")) {
-			fileName = fileName + ".alt";
-		}
-
-		// Create the file directly with the requested content so the editor and
-		// storage stay in sync without relying on delayed follow-up updates.
-		onFileOperations.handleNewFile(fileName, undefined, content);
-
-		if (!mockFileSystem) {
-			saveFileContent(fileName, content);
-		}
-	};
-
-	return {
-		openFiles,
-		setOpenFiles,
-		activeFile,
-		setActiveFile,
-		handleFileSelect,
-		handleFileTabClick,
-		handleTabClose,
-		createNewFileWithContent,
-	};
+	return { openFiles, activeFile, openFile, openPath, closeFile };
 };

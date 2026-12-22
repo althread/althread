@@ -1,4 +1,5 @@
 import type { FileSystemEntry } from "@components/fileexplorer/FileExplorer";
+import { isValidPackageName } from "@utils/altToml";
 import {
 	type AltTomlConfig,
 	type PackageInfo,
@@ -73,8 +74,7 @@ export default function PackageManagerView(props: PackageManagerViewProps) {
 				return;
 			}
 
-			const isValid = await pm.validatePackageName(projectName());
-			if (!isValid) {
+			if (!isValidPackageName(projectName())) {
 				setError("Invalid project name format");
 				return;
 			}
@@ -104,8 +104,7 @@ export default function PackageManagerView(props: PackageManagerViewProps) {
 				return;
 			}
 
-			const isValid = await pm.validatePackageName(packageName());
-			if (!isValid) {
+			if (!isValidPackageName(packageName())) {
 				setError("Invalid package name format");
 				return;
 			}

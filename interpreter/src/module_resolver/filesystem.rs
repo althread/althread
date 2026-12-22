@@ -74,11 +74,7 @@ impl FileSystem for VirtualFileSystem {
         }
 
         // Try without leading "./" if present
-        let cleaned_path = if path_str.starts_with("./") {
-            &path_str[2..]
-        } else {
-            &path_str
-        };
+        let cleaned_path = path_str.strip_prefix("./").unwrap_or(&path_str);
 
         self.files.contains_key(cleaned_path)
     }
@@ -106,11 +102,7 @@ impl FileSystem for VirtualFileSystem {
         }
 
         // Try without leading "./" if present
-        let cleaned_path = if path_str.starts_with("./") {
-            &path_str[2..]
-        } else {
-            &path_str
-        };
+        let cleaned_path = path_str.strip_prefix("./").unwrap_or(&path_str);
 
         if self.files.contains_key(cleaned_path) {
             return Ok(PathBuf::from(cleaned_path));
@@ -132,11 +124,7 @@ impl FileSystem for VirtualFileSystem {
         }
 
         // Try without leading "./" if present
-        let cleaned_path = if path_str.starts_with("./") {
-            &path_str[2..]
-        } else {
-            &path_str
-        };
+        let cleaned_path = path_str.strip_prefix("./").unwrap_or(&path_str);
 
         self.files.get(cleaned_path).cloned().ok_or_else(|| {
             AlthreadError::new(

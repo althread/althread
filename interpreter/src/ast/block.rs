@@ -15,6 +15,12 @@ pub struct Block {
     pub children: Vec<Node<Statement>>,
 }
 
+impl Default for Block {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Block {
     pub fn new() -> Self {
         Self {
@@ -50,7 +56,7 @@ impl AstDisplay for Block {
             if node_count == 0 {
                 node.ast_fmt(f, &prefix.switch())?;
             } else {
-                node.ast_fmt(f, &prefix)?;
+                node.ast_fmt(f, prefix)?;
             }
         }
 

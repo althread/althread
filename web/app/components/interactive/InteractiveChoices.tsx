@@ -1,161 +1,166 @@
-import { For, type JSX, onMount, Show } from "solid-js";
-import type { NextStateOption } from "../../types/vm-state";
+import type { ExecutionController } from "@hooks/useExecution";
+import { describeActor } from "@utils/graphBuilders";
+import { createEffect, For, on, Show } from "solid-js";
+import type { SourceLine, StepInfo } from "../../types/vm-state";
 import "./InteractiveChoices.css";
 
 interface InteractiveChoicesProps {
-	choices: NextStateOption[];
-	finished: boolean;
-	deadlock: boolean;
-	stepCount: number;
-	/** Returns the source text of the given 1-based lines of the active file. */
-	getSourceLines: (lines: number[]) => string[];
-	onExecute: (index: number) => void;
-	onPreviewLines: (lines: number[] | null) => void;
-	onUndo: () => void;
-	onRestart: () => void;
-	onStop: () => void;
+	exec: ExecutionController;
+	/** Highlight the lines that a choice executes. */
+	onPreviewLines: (lines: SourceLine[] | null) => void;
 }
 
-const MESSAGE_OPS = ["SEND", "RECEIVE", "DELIVER"];
-
+/** Picks the process that executes the next step. */
 export default function InteractiveChoices(props: InteractiveChoicesProps) {
-	const describe = (choice: NextStateOption): JSX.Element => {
-		const lines = props.getSourceLines(choice.lines);
-		const messageOps = choice.instructions.filter((inst) =>
-			MESSAGE_OPS.some((op) => inst.includes(op)),
-		);
+	const exec = props.exec;
+	let container: HTMLElement | undefined;
 
-		if (lines.length === 0) {
-			return <code>{choice.instructions.join("; ")}</code>;
-		}
-		return (
-			<>
-				<For each={lines}>{(line) => <code>{line}</code>}</For>
-				<Show when={messageOps.length > 0}>
-					<span class="choice-message-op">
-						<i class="codicon codicon-arrow-right" /> {messageOps.join(", ")}
-					</span>
-				</Show>
-			</>
-		);
+	const choices = () => exec.stepStatus()?.choices ?? [];
+	const count = () => exec.steps().length;
+	/** True if an earlier step is displayed: its choices are not known. */
+	const isLookingBack = () => exec.cursor() < count();
+
+	const execute = (choice: number) => {
+		props.onPreviewLines(null);
+		exec.executeStep(choice);
+	};
+	const undo = () => {
+		props.onPreviewLines(null);
+		exec.rewindSteps(count() - 1);
 	};
 
 	// Keyboard shortcuts: 1-9 pick a choice, Backspace / u undoes the last step.
 	const onKeyDown = (e: KeyboardEvent) => {
-		if (e.ctrlKey || e.metaKey || e.altKey) return;
-		const n = Number.parseInt(e.key, 10);
-		if (n >= 1 && n <= 9 && n <= props.choices.length) {
+		if (e.ctrlKey || e.metaKey || e.altKey || isLookingBack()) return;
+		const choice = Number.parseInt(e.key, 10);
+		if (choice >= 1 && choice <= choices().length) {
 			e.preventDefault();
-			props.onExecute(n - 1);
-		} else if (
-			(e.key === "Backspace" || e.key === "u") &&
-			props.stepCount > 0
-		) {
+			execute(choice - 1);
+		} else if ((e.key === "Backspace" || e.key === "u") && count() > 0) {
 			e.preventDefault();
-			props.onUndo();
+			undo();
 		}
 	};
 
-	let containerRef: HTMLDivElement | undefined;
-	// Focus the list so that the number keys work right away.
-	onMount(() => containerRef?.focus({ preventScroll: true }));
+	// Keep the number keys working: the button that had the focus disappears
+	// when the list of choices changes.
+	createEffect(
+		on([exec.stepStatus, isLookingBack], () => {
+			const { activeElement } = document;
+			if (!activeElement || activeElement === document.body)
+				container?.focus({ preventScroll: true });
+		}),
+	);
+
+	const ChoiceCode = (choice: { step: StepInfo }) => (
+		<span class="choice-code">
+			<Show
+				when={choice.step.kind === "run" && choice.step.lines.length > 0}
+				fallback={<code>{choice.step.instructions.join("; ")}</code>}
+			>
+				<For each={choice.step.lines}>
+					{(line) => <code>{exec.sourceText(line)}</code>}
+				</For>
+			</Show>
+		</span>
+	);
 
 	return (
 		<section
 			class="interactive-choices"
-			aria-label="Next instruction"
-			ref={containerRef}
+			aria-label="Next step"
+			ref={container}
 			tabIndex={-1}
 			onKeyDown={onKeyDown}
 		>
 			<div class="interactive-toolbar">
-				<span class="interactive-step-count">
-					Step <strong>{props.stepCount}</strong>
-				</span>
-				<div class="interactive-toolbar-actions">
-					<button
-						type="button"
-						class="icon-button"
-						onClick={() => props.onUndo()}
-						disabled={props.stepCount === 0}
-						title="Undo last step (Backspace)"
-					>
-						<i class="codicon codicon-discard" />
-						<span>Undo</span>
-					</button>
-					<button
-						type="button"
-						class="icon-button"
-						onClick={() => props.onRestart()}
-						title="Restart from the initial state"
-					>
-						<i class="codicon codicon-debug-restart" />
-						<span>Restart</span>
-					</button>
-					<button
-						type="button"
-						class="icon-button"
-						onClick={() => props.onStop()}
-						title="Leave step-by-step mode"
-					>
-						<i class="codicon codicon-debug-stop" />
-						<span>Stop</span>
-					</button>
-				</div>
+				<button
+					type="button"
+					class="icon-button"
+					onClick={undo}
+					disabled={count() === 0}
+					title="Undo the last step (Backspace)"
+				>
+					<i class="codicon codicon-discard" />
+					<span>Undo</span>
+				</button>
+				<button
+					type="button"
+					class="icon-button"
+					onClick={() => exec.startSteps()}
+					title="Restart from the initial state, with the current code"
+				>
+					<i class="codicon codicon-debug-restart" />
+					<span>Restart</span>
+				</button>
 			</div>
 
 			<Show
-				when={props.choices.length > 0}
+				when={!isLookingBack()}
 				fallback={
 					<div class="results-empty">
-						<i
-							class={`codicon ${props.deadlock ? "codicon-debug-pause" : "codicon-pass"}`}
-						/>
-						<h4>{props.deadlock ? "Deadlock" : "Execution completed"}</h4>
+						<i class="codicon codicon-history" />
+						<h4>You are looking at an earlier step</h4>
 						<p>
-							{props.deadlock
-								? "Every process is blocked. Inspect the States tab to see what each one is waiting for."
-								: "No process can execute any further instruction."}
+							Go back to the last step to continue the execution, or make other
+							choices from this one.
 						</p>
+						<div class="interactive-toolbar">
+							<button
+								type="button"
+								class="icon-button"
+								onClick={() => exec.selectStep(count())}
+							>
+								Go to the last step
+							</button>
+							<button
+								type="button"
+								class="icon-button"
+								onClick={() => exec.rewindSteps(exec.cursor())}
+							>
+								Continue from step {exec.cursor()}
+							</button>
+						</div>
 					</div>
 				}
 			>
-				<p class="interactive-hint">
-					Pick the process that executes next. Hover a choice to see its code
-					highlighted in the editor.
-				</p>
-				<ol class="choice-list">
-					<For each={props.choices}>
-						{(choice, index) => (
-							<li>
-								<button
-									type="button"
-									class="choice-item"
-									onClick={() => props.onExecute(index())}
-									onMouseEnter={() => props.onPreviewLines(choice.lines)}
-									onMouseLeave={() => props.onPreviewLines(null)}
-									onFocus={() => props.onPreviewLines(choice.lines)}
-									onBlur={() => props.onPreviewLines(null)}
-									title={
-										index() < 9
-											? `Execute (press ${index() + 1})`
-											: "Execute this instruction"
-									}
-								>
-									<span class="choice-key">
-										{index() < 9 ? index() + 1 : ""}
-									</span>
-									<span class="choice-process">
-										{choice.prog_name}
-										<span class="choice-pid">#{choice.prog_id}</span>
-									</span>
-									<span class="choice-code">{describe(choice)}</span>
-									<i class="codicon codicon-debug-step-over choice-go" />
-								</button>
-							</li>
-						)}
-					</For>
-				</ol>
+				<Show
+					when={choices().length > 0}
+					fallback={
+						<p class="interactive-hint">
+							No process can execute anything. Undo steps to make other choices.
+						</p>
+					}
+				>
+					<p class="interactive-hint">
+						Pick what happens next, with a click or its number. Hover a choice
+						to see its code in the editor.
+					</p>
+					<ol class="choice-list">
+						<For each={choices()}>
+							{(choice, index) => (
+								<li>
+									<button
+										type="button"
+										class="choice-item"
+										onClick={() => execute(index())}
+										onMouseEnter={() => props.onPreviewLines(choice.lines)}
+										onMouseLeave={() => props.onPreviewLines(null)}
+										onFocus={() => props.onPreviewLines(choice.lines)}
+										onBlur={() => props.onPreviewLines(null)}
+									>
+										<span class="choice-key">
+											{index() < 9 ? index() + 1 : ""}
+										</span>
+										<span class="choice-process">{describeActor(choice)}</span>
+										<ChoiceCode step={choice} />
+										<i class="codicon codicon-debug-step-over choice-go" />
+									</button>
+								</li>
+							)}
+						</For>
+					</ol>
+				</Show>
 			</Show>
 		</section>
 	);

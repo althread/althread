@@ -34,6 +34,12 @@ impl InstructionBuilder for ConditionBlock {
     }
 }
 
+impl Default for ConditionBlock {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ConditionBlock {
     pub fn new() -> Self {
         Self {
@@ -50,7 +56,7 @@ impl AstDisplay for ConditionBlock {
             if node_count == 0 {
                 node.ast_fmt(f, &prefix.switch())?;
             } else {
-                node.ast_fmt(f, &prefix)?;
+                node.ast_fmt(f, prefix)?;
             }
         }
 

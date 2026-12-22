@@ -81,7 +81,7 @@ impl VersionResolver {
         }
 
         // Sort by commit time (newest first)
-        tags.sort_by(|a, b| b.1.cmp(&a.1));
+        tags.sort_by_key(|(_, time)| std::cmp::Reverse(*time));
 
         // Try to find semantic version tags first
         let mut semantic_tags: Vec<(String, semver::Version)> = Vec::new();
@@ -122,7 +122,7 @@ impl VersionResolver {
         let temp_dir = temp_dir().join(format!(
             "althread_{}_{}",
             operation,
-            url.replace("/", "_").replace(".", "_")
+            url.replace(['/', '.'], "_")
         ));
 
         // Clean up any existing temp directory
@@ -231,7 +231,7 @@ impl DependencyResolver {
 
         // The name is actually the full URL (e.g., "github.com/user/repo")
         // Extract the actual package name from the URL
-        let package_name = name.split('/').last().unwrap_or(name).to_string();
+        let package_name = name.split('/').next_back().unwrap_or(name).to_string();
 
         Ok(DependencyInfo {
             name: package_name,
@@ -268,17 +268,14 @@ impl DependencyResolver {
         // Load the dependency's alt.toml to find its dependencies
         let dep_alt_toml = cache_path.join("alt.toml");
         if dep_alt_toml.exists() {
-            match Package::load_from_path(&dep_alt_toml) {
-                Ok(dep_package) => {
-                    // Recursively resolve sub-dependencies
-                    for (sub_name, sub_spec) in &dep_package.dependencies {
-                        let sub_dep_info = self.spec_to_dependency_info(sub_name, sub_spec)?;
-                        self.resolve_and_install_dependency_recursive(&sub_dep_info, force)?;
-                    }
+            if let Ok(dep_package) = Package::load_from_path(&dep_alt_toml) {
+                // Recursively resolve sub-dependencies
+                for (sub_name, sub_spec) in &dep_package.dependencies {
+                    let sub_dep_info = self.spec_to_dependency_info(sub_name, sub_spec)?;
+                    self.resolve_and_install_dependency_recursive(&sub_dep_info, force)?;
                 }
-                Err(_) => {
-                    // Ignore errors when parsing sub-dependencies
-                }
+            } else {
+                // Ignore errors when parsing sub-dependencies
             }
         }
 
@@ -307,7 +304,7 @@ impl DependencyResolver {
     ) -> Result<(String, bool), String> {
         println!(
             "Fetching {}@{}...",
-            url.split('/').last().unwrap_or(url),
+            url.split('/').next_back().unwrap_or(url),
             version
         );
 
@@ -375,13 +372,14 @@ impl DependencyResolver {
         let actual_version_cache_dir = repo_cache_dir.join(&actual_version);
 
         // Check if already cached with the actual version
-        if actual_version_cache_dir.exists() && !force {
-            if actual_version_cache_dir.join("alt.toml").exists() {
-                println!("  Already cached at actual version, skipping (use --force to reinstall)");
-                std::fs::remove_dir_all(&temp_clone_dir)
-                    .map_err(|e| format!("Failed to clean temp directory: {}", e))?;
-                return Ok((actual_version.clone(), version != &actual_version));
-            }
+        if actual_version_cache_dir.exists()
+            && !force
+            && actual_version_cache_dir.join("alt.toml").exists()
+        {
+            println!("  Already cached at actual version, skipping (use --force to reinstall)");
+            std::fs::remove_dir_all(&temp_clone_dir)
+                .map_err(|e| format!("Failed to clean temp directory: {}", e))?;
+            return Ok((actual_version.clone(), version != actual_version));
         }
 
         // Verify this is a valid Althread package
@@ -398,7 +396,7 @@ impl DependencyResolver {
             .map_err(|e| format!("Failed to create cache directory: {}", e))?;
 
         // Copy the entire repository contents to the versioned cache
-        self.copy_dir_all(&temp_clone_dir, &actual_version_cache_dir)?;
+        Self::copy_dir_all(&temp_clone_dir, &actual_version_cache_dir)?;
 
         // Clean up temporary clone
         std::fs::remove_dir_all(&temp_clone_dir)
@@ -409,10 +407,10 @@ impl DependencyResolver {
         // Validate the package structure
         self.validate_package_structure(&actual_version_cache_dir)?;
 
-        Ok((actual_version.clone(), version != &actual_version))
+        Ok((actual_version.clone(), version != actual_version))
     }
 
-    fn copy_dir_all(&self, src: &Path, dst: &Path) -> Result<(), String> {
+    fn copy_dir_all(src: &Path, dst: &Path) -> Result<(), String> {
         std::fs::create_dir_all(dst).map_err(|e| format!("Failed to create directory: {}", e))?;
 
         for entry in
@@ -433,7 +431,7 @@ impl DependencyResolver {
             }
 
             if file_type.is_dir() {
-                self.copy_dir_all(&src_path, &dst_path)?;
+                Self::copy_dir_all(&src_path, &dst_path)?;
             } else {
                 std::fs::copy(&src_path, &dst_path)
                     .map_err(|e| format!("Failed to copy file: {}", e))?;
@@ -459,7 +457,7 @@ impl DependencyResolver {
         }
 
         // Look for .alt files
-        let alt_files = self.find_alt_files(package_dir)?;
+        let alt_files = Self::find_alt_files(package_dir)?;
         if alt_files.is_empty() {
             println!("  Warning: No .alt files found in package");
         } else {
@@ -477,7 +475,7 @@ impl DependencyResolver {
         Ok(())
     }
 
-    fn find_alt_files(&self, dir: &Path) -> Result<Vec<PathBuf>, String> {
+    fn find_alt_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
         let mut alt_files = Vec::new();
 
         for entry in
@@ -487,7 +485,7 @@ impl DependencyResolver {
             let path = entry.path();
 
             if path.is_dir() {
-                alt_files.extend(self.find_alt_files(&path)?);
+                alt_files.extend(Self::find_alt_files(&path)?);
             } else if let Some(extension) = path.extension() {
                 if extension == "alt" {
                     alt_files.push(path);

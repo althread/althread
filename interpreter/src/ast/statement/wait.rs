@@ -46,7 +46,7 @@ impl InstructionBuilder for Node<Wait> {
         let mut builder = InstructionBuilderOk::new();
 
         let mut dependencies = WaitDependency::new();
-        for wc in self.value.waiting_cases.iter() {
+        for wc in &self.value.waiting_cases {
             wc.value.rule.add_dependencies(&mut dependencies);
         }
 
@@ -177,7 +177,7 @@ impl InstructionBuilder for Node<Wait> {
 
         state.program_stack.push(Variable {
             datatype: DataType::Boolean,
-            name: "".to_string(),
+            name: String::new(),
             mutable: true,
             depth: state.current_stack_depth,
             declare_pos: None,
@@ -327,7 +327,7 @@ impl InstructionBuilder for Node<Wait> {
         state.program_stack.pop();
 
         if self.value.block_kind == WaitingBlockKind::First {
-            for index in success_jump_index.iter() {
+            for index in &success_jump_index {
                 builder.instructions[*index].control =
                     InstructionType::Jump((wait_index - index) as i64);
             }

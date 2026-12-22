@@ -17,9 +17,9 @@ avec des fichiers `mod.alt`, voir le guide
 
 ```althread
 import {
-    math,
-    cool/fib,
-    display
+    math;
+    cool/fib;
+    display;
 }
 ```
 
@@ -34,9 +34,9 @@ notation par points :
 
 ```althread
 import {
-    math,
-    cool/fib,
-    display
+    math;
+    cool/fib;
+    display;
 }
 
 main {
@@ -65,9 +65,9 @@ utiliser des alias avec le mot-clé `as` :
 
 ```althread
 import {
-    math,
-    cool/fib as fibonacci,
-    display as d
+    math;
+    cool/fib as fibonacci;
+    display as d;
 }
 
 main {
@@ -107,7 +107,7 @@ fn max(a: int, b: int) -> int {
 
 ```althread
 // Dans main.alt
-import {math}
+import { math; }
 
 main {
     print(math.max(5, 10));      // OK - fonction publique
@@ -160,9 +160,9 @@ Voici un exemple complet montrant différentes fonctionnalités d’import :
 ```althread
 // main.alt
 import {
-    utils/math,
-    algorithms/sorting as sort,
-    display
+    utils/math;
+    algorithms/sorting as sort;
+    display;
 }
 
 main {

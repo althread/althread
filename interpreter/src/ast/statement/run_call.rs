@@ -92,7 +92,7 @@ impl InstructionBuilder for Node<RunCall> {
 
         // Then call the function (this will add to the stack the pid of the new process)
         state.program_stack.push(Variable {
-            name: "".to_string(),
+            name: String::new(),
             depth: state.current_stack_depth,
             mutable: false,
             datatype: DataType::Process(full_program_name.clone()),

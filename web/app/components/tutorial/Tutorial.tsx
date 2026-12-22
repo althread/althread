@@ -1,13 +1,14 @@
-import createEditor from "@components/editor/Editor";
+import createEditor, { createCodeSample } from "@components/editor/Editor";
 import { marked } from "marked";
 import type { Component } from "solid-js";
 import {
 	createEffect,
-	createRoot,
+	createMemo,
 	createSignal,
 	For,
 	onCleanup,
 	onMount,
+	untrack,
 } from "solid-js";
 import "./Tutorial.css";
 import { Logo } from "@assets/images/Logo";
@@ -26,7 +27,9 @@ import { tutorial as tutorialStep9 } from "@tutorials/TutorialStep9_Imports";
 import { tutorial as tutorialStep10 } from "@tutorials/TutorialStep10_WaitFirst";
 import { formatAlthreadError } from "@utils/error";
 import { loadEditorTheme, saveEditorTheme } from "@utils/storage";
-import { workerClient } from "@utils/workerClient";
+import { Cancelled, workerClient } from "@utils/workerClient";
+
+const MAX_STEPS = 1000;
 
 // Helper function to create the virtual filesystem for the tutorial
 const getTutorialVirtualFS = (code: string) => {
@@ -120,13 +123,13 @@ const Tutorial: Component = () => {
 		return index !== -1 ? index : 0; // Default to first if param is invalid
 	};
 
-	const [code, setCode] = createSignal("");
 	const [currentTutorialIndex, setCurrentTutorialIndex] = createSignal(
 		findIndexFromParam(params.stepName),
 	);
 	const [activeTab, setActiveTab] = createSignal<"validation" | "result">(
 		"validation",
 	);
+	const [code, setCode] = createSignal("");
 	const [validationOutput, setValidationOutput] = createSignal<{
 		message: string;
 		success: boolean;
@@ -134,38 +137,21 @@ const Tutorial: Component = () => {
 	const [executionResult, setExecutionResult] = createSignal<string>("");
 	const [executionError, setExecutionError] = createSignal<boolean>(false);
 
-	const getLocalStorageKey = (index: number): string => {
-		if (index >= 0 && index < tutorialOrder.length) {
-			const tutorialKey = tutorialOrder[index]; // This is the key like "TutorialStep1_Variables"
-			const tutorial = tutorials[tutorialKey];
-			if (tutorial && tutorial.name) {
-				// Use the 'name' field (e.g., "Variables") for a more user-friendly key part
-				return `althread_tutorial_${tutorial.name.replace(/\s+/g, "_")}`;
-			}
-			// Fallback if tutorial.name is not available (should not happen with current setup)
-			console.warn(
-				`Tutorial 'name' property not found for key ${tutorialKey}, using key itself for localStorage.`,
-			);
-			return `althread_tutorial_${tutorialKey}`;
-		}
-		console.error(
-			"Attempted to get localStorage key with out-of-bounds index:",
-			index,
-		);
-		return `althread_tutorial_invalid_${index}`;
-	};
+	const currentTutorial = createMemo(
+		(): TutorialStep => tutorials[tutorialOrder[currentTutorialIndex()]],
+	);
 
-	// Effect to update the URL when the tutorial index changes
+	const storageKey = (tutorial: TutorialStep) =>
+		`althread_tutorial_${tutorial.name.replace(/\s+/g, "_")}`;
+	const savedCode = (tutorial: TutorialStep) =>
+		localStorage.getItem(storageKey(tutorial)) ?? tutorial.defaultCode;
+
+	// Update the URL when another tutorial is selected.
 	createEffect(() => {
-		const newIndex = currentTutorialIndex();
-		const tutorialKey = tutorialOrder[newIndex];
-		const tutorial = tutorials[tutorialKey];
-		if (tutorial && tutorial.name) {
-			// Only navigate if the URL doesn't already match to prevent loops
-			if (params.stepName?.toLowerCase() !== tutorial.name.toLowerCase()) {
-				navigate(`/tutorials/${tutorial.name}`, { replace: true });
-			}
-		}
+		const { name } = currentTutorial();
+		// Only navigate if the URL doesn't already match to prevent loops
+		if (params.stepName?.toLowerCase() !== name.toLowerCase())
+			navigate(`/tutorials/${name}`, { replace: true });
 	});
 
 	createEffect(() => {
@@ -182,57 +168,15 @@ const Tutorial: Component = () => {
 		});
 	};
 
-	// Effect to update content and code when currentTutorialIndex changes
-	createEffect(() => {
-		const tutorialKey = tutorialOrder[currentTutorialIndex()];
-		const tutorialData = tutorials[tutorialKey];
-
-		if (tutorialData) {
-			const savedCode = localStorage.getItem(
-				getLocalStorageKey(currentTutorialIndex()),
-			);
-			const newCode = savedCode !== null ? savedCode : tutorialData.defaultCode;
-			setCode(newCode); // This will trigger the editor update effect if editor is mounted
-			setValidationOutput(null); // Clear validation from previous step
-			setExecutionResult(""); // Clear execution result from previous step
-			setActiveTab("validation"); // Reset to validation tab
-		} else {
-			console.error(`Tutorial data not found for key: ${tutorialKey}`);
-			setCode(`// Error: Tutorial '${tutorialKey}' not found.`);
-			setValidationOutput({
-				success: false,
-				message: `Tutorial data for '${tutorialKey}' is missing.`,
-			});
-		}
-	});
-
-	// Effect to save code to LocalStorage when it changes
-	createEffect(() => {
-		const currentCode = code();
-		if (
-			tutorialOrder[currentTutorialIndex()] &&
-			typeof currentCode === "string"
-		) {
-			localStorage.setItem(
-				getLocalStorageKey(currentTutorialIndex()),
-				currentCode,
-			);
-		}
-	});
-
-	// Track read-only editors for theme updates
-	/** Read-only editors of the code samples, each in its own reactive root. */
-	const readOnlyEditors: any[] = [];
-	const disposeReadOnlyEditors: (() => void)[] = [];
-	const destroyReadOnlyEditors = () => {
-		for (const editor of readOnlyEditors) editor.safeEditorView()?.destroy();
-		for (const dispose of disposeReadOnlyEditors) dispose();
-		readOnlyEditors.length = 0;
-		disposeReadOnlyEditors.length = 0;
+	/** The read-only code samples of the tutorial. */
+	let codeSamples: ReturnType<typeof createCodeSample>[] = [];
+	const destroyCodeSamples = () => {
+		for (const sample of codeSamples) sample.destroy();
+		codeSamples = [];
 	};
-	onCleanup(destroyReadOnlyEditors);
+	onCleanup(destroyCodeSamples);
 
-	// Function to create and render tutorial content with embedded read-only CodeMirror editors
+	/** Render the text of a tutorial, then its code samples in read-only editors. */
 	const renderTutorialContent = (markdownContent: string): string => {
 		const codeBlockRegex = /```althread\n([\s\S]*?)\n```/g;
 		let processedContent = markdownContent;
@@ -254,133 +198,70 @@ const Tutorial: Component = () => {
 		const htmlContent = marked(processedContent) as string;
 
 		setTimeout(() => {
-			// Destroy previous editors to prevent memory leaks
-			destroyReadOnlyEditors();
-			codeBlocks.forEach(({ id, code }) => {
+			destroyCodeSamples();
+			for (const { id, code } of codeBlocks) {
 				const container = document.getElementById(id);
-				if (container) {
-					container.innerHTML = "";
-
-					// Created outside of the component's render: give it its own root.
-					const readOnlyEditor = createRoot((dispose) => {
-						disposeReadOnlyEditors.push(dispose);
-						return createEditor({
-							defaultValue: code,
-							onValueChange: undefined,
-							filePath: "example.alt",
-							theme: theme(),
-						});
-					});
-
-					const editorWrapper = document.createElement("div");
-					container.appendChild(editorWrapper);
-
-					readOnlyEditor.ref(editorWrapper);
-
-					readOnlyEditors.push(readOnlyEditor);
-
-					setTimeout(() => {
-						readOnlyEditor.setReadOnly(true);
-
-						const view = readOnlyEditor.safeEditorView();
-						if (view) {
-							view.dispatch({
-								selection: { anchor: 0, head: 0 },
-							});
-						}
-					}, 50);
-				}
-			});
+				if (container)
+					codeSamples.push(createCodeSample(container, code, untrack(theme)));
+			}
 		}, 10);
 
 		return htmlContent;
 	};
 
-	// Effect to update read-only editors when theme changes
-	createEffect(() => {
-		const currentTheme = theme();
-		readOnlyEditors.forEach((editor) => {
-			if (editor.updateTheme) {
-				editor.updateTheme(currentTheme);
-			}
-		});
-	});
-
-	const editorInstance = createEditor({
-		defaultValue: code(),
-		onValueChange: (newCode) => {
-			setCode(newCode);
+	const editor = createEditor({
+		theme: theme(),
+		load: () => savedCode(currentTutorial()),
+		save: (_, content) => {
+			localStorage.setItem(storageKey(currentTutorial()), content);
+			setCode(content);
 		},
 		getWorkspace: () => getTutorialVirtualFS(code()),
-		theme: theme(),
 	});
 
-	// Effect to synchronize the editor view if the code signal changes programmatically
-	// (e.g., when changing tutorial steps and loading new default/saved code)
 	createEffect(() => {
-		const view = editorInstance.editorView();
-		const signalCode = code();
-		if (view && view.state.doc.toString() !== signalCode) {
-			view.dispatch({
-				changes: { from: 0, to: view.state.doc.length, insert: signalCode },
-			});
-		}
+		const tutorial = currentTutorial();
+		setCode(savedCode(tutorial));
+		editor.open({ id: tutorial.name, path: "main.alt", readOnly: false });
+		// The results are those of the previous tutorial.
+		setValidationOutput(null);
+		setExecutionResult("");
+		setExecutionError(false);
+		setActiveTab("validation");
 	});
 
-	// Effect to update editor theme when theme changes
 	createEffect(() => {
-		const currentTheme = theme();
-		if (editorInstance && editorInstance.updateTheme) {
-			editorInstance.updateTheme(currentTheme);
-		}
+		editor.setTheme(theme());
+		for (const sample of codeSamples) sample.setTheme(theme());
 	});
-
-	const currentTutorial = (): TutorialStep | undefined =>
-		tutorials[tutorialOrder[currentTutorialIndex()]];
 
 	const handleValidateCode = () => {
-		const tutorial = currentTutorial();
-		if (tutorial) {
-			const result = tutorial.validate(code());
-			setValidationOutput(result);
-			setActiveTab("validation");
-		} else {
-			setValidationOutput({
-				success: false,
-				message: "Error: Current tutorial not found for validation.",
-			});
-		}
+		setValidationOutput(currentTutorial().validate(code()));
+		setActiveTab("validation");
 	};
 
 	const handleRunCode = async () => {
+		const source = code();
 		setExecutionError(false);
-		const currentEditorCode = code();
-		const virtualFS = getTutorialVirtualFS(currentEditorCode);
-		console.log("Running code with virtual filesystem:", virtualFS);
 		try {
 			const result = await workerClient.run(
-				currentEditorCode,
-				"main.alt",
-				virtualFS,
+				{ source, filePath: "main.alt", files: getTutorialVirtualFS(source) },
+				MAX_STEPS,
 			);
-			const runtimeError = (result as any).runtime_error;
-			const stdout = result.stdout.join("\n");
-
-			if (runtimeError) {
+			const output = result.trace.steps.flatMap((step) => step.output);
+			if (result.error) {
 				setExecutionError(true);
-				const formattedError = formatAlthreadError(
-					runtimeError,
-					currentEditorCode,
-				).message;
-				setExecutionResult(
-					stdout ? `${stdout}\n\n${formattedError}` : formattedError,
-				);
-			} else {
-				setExecutionResult(stdout);
+				output.push("", formatAlthreadError(result.error, source).message);
+			} else if (result.outcome === "deadlock") {
+				output.push("", "Deadlock: every remaining process is blocked.");
+			} else if (result.outcome === "step_limit") {
+				output.push("", `Stopped after ${MAX_STEPS} steps.`);
 			}
+			setExecutionResult(output.join("\n").trim());
 		} catch (e) {
+			if (e instanceof Cancelled) return;
 			setExecutionError(true);
-			setExecutionResult(formatAlthreadError(e, currentEditorCode).message);
+			setExecutionResult(formatAlthreadError(e, source).message);
 		}
 		setActiveTab("result");
 	};
@@ -460,11 +341,7 @@ const Tutorial: Component = () => {
 				>
 					<div
 						class="tutorial-content"
-						innerHTML={
-							currentTutorial()?.content
-								? renderTutorialContent(currentTutorial()!.content)
-								: "Loading tutorial content..."
-						}
+						innerHTML={renderTutorialContent(currentTutorial().content)}
 					></div>
 					<div class="navigation-buttons">
 						<button
@@ -512,7 +389,7 @@ const Tutorial: Component = () => {
 							</div>
 						</div>
 						<div
-							ref={editorInstance.ref}
+							ref={editor.ref}
 							class="editor-tutorial-instance-wrapper"
 						></div>
 					</div>

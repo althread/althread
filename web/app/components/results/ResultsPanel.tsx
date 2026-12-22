@@ -1,54 +1,92 @@
-import ErrorDisplay from "@components/error/ErrorDisplay";
 import VMStateInspector from "@components/graph/VMStateInspector";
 import InteractiveChoices from "@components/interactive/InteractiveChoices";
 import Resizable from "@corvu/resizable";
-import type { ExecutionController, ResultTab } from "@hooks/useExecution";
-import { MAX_VISIBLE_GRAPH_NODES } from "@utils/graphBuilders";
+import type {
+	ExecutionAction,
+	ExecutionController,
+	ResultTab,
+} from "@hooks/useExecution";
+import { buildStateGraph } from "@utils/graphBuilders";
 import {
-	createEffect,
+	createMemo,
 	For,
 	type JSX,
 	lazy,
 	Match,
-	on,
 	onCleanup,
+	onMount,
 	Show,
 	Switch,
 } from "solid-js";
+import type { SourceLine } from "../../types/vm-state";
+import Console from "./Console";
+import StepList from "./StepList";
+import Summary from "./Summary";
+import Timeline from "./Timeline";
 import "./ResultsPanel.css";
 
 // vis-network is heavy: only load the graphs when they are displayed.
 const Graph = lazy(() => import("@components/graph/Graph"));
-const MessageFlowGraph = lazy(() => import("@components/graph/CommGraph"));
+const MessageGraph = lazy(() => import("@components/graph/MessageGraph"));
+
+/** Where the results are displayed, relative to the editor. */
+export type ResultsLayout = "right" | "bottom";
 
 interface ResultsPanelProps {
 	exec: ExecutionController;
-	editor: any;
+	layout: ResultsLayout;
 	theme: "dark" | "light";
-	runShortcut: string;
-	onErrorFileClick: (filePath: string, line?: number, col?: number) => void;
-	onPreviewLines: (lines: number[] | null) => void;
-	/** Highlights the lines of the transition clicked in a state graph. */
-	onEdgeLines: (lines: number[] | null) => void;
+	canExecute: boolean;
+	/** True to suggest checking the program of the first visit. */
+	suggestCheck: boolean;
+	shortcuts: Partial<Record<ExecutionAction, string>>;
+	onExecute: (action: ExecutionAction) => void;
+	onOpenLine: (file: string, line?: number, column?: number) => void;
+	/** Highlight the lines of the hovered choice. */
+	onPreviewLines: (lines: SourceLine[] | null) => void;
+	/** Highlight the lines of the transition clicked in the graph. */
+	onEdgeLines: (lines: SourceLine[] | null) => void;
 }
 
-interface TabSpec {
-	id: ResultTab;
+const TAB_LABELS: Record<ResultTab, { label: string; icon: string }> = {
+	step: { label: "Next step", icon: "debug-step-over" },
+	console: { label: "Console", icon: "terminal" },
+	execution: { label: "Execution", icon: "list-ordered" },
+	messages: { label: "Messages", icon: "send" },
+	states: { label: "States", icon: "type-hierarchy-sub" },
+};
+
+const ACTIONS: {
+	action: ExecutionAction;
 	label: string;
 	icon: string;
-}
+	description: string;
+}[] = [
+	{
+		action: "run",
+		label: "Run",
+		icon: "play",
+		description: "Execute the program once, in a random order.",
+	},
+	{
+		action: "check",
+		label: "Check",
+		icon: "workspace-trusted",
+		description:
+			"Try every possible order, to find deadlocks and violated properties.",
+	},
+	{
+		action: "step",
+		label: "Step",
+		icon: "debug-step-over",
+		description: "Choose yourself which process executes next.",
+	},
+];
 
-const isEditableTarget = (target: EventTarget | null) => {
-	const el = target as HTMLElement | null;
-	return (
-		!!el &&
-		(el.tagName === "INPUT" ||
-			el.tagName === "TEXTAREA" ||
-			el.tagName === "SELECT" ||
-			el.isContentEditable ||
-			!!el.closest?.(".cm-editor"))
-	);
-};
+const isEditable = (target: EventTarget | null) =>
+	target instanceof HTMLElement &&
+	(["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) ||
+		target.isContentEditable);
 
 function EmptyState(props: {
 	icon: string;
@@ -66,338 +104,214 @@ function EmptyState(props: {
 	);
 }
 
-/** State inspector on top, state graph below. */
-function StatesLayout(props: {
-	id: string;
-	exec: ExecutionController;
-	graph: JSX.Element;
-}) {
-	return (
-		<Resizable id={props.id} orientation="vertical" class="states-layout">
-			<Resizable.Panel initialSize={0.4} minSize={0.15} class="states-pane">
-				<VMStateInspector
-					node={props.exec.selectedVM()}
-					onClose={() => props.exec.setSelectedVM(null)}
-				/>
-			</Resizable.Panel>
-			<Resizable.Handle class="Resizable-handle" />
-			<Resizable.Panel initialSize={0.6} minSize={0.15} class="states-pane">
-				{props.graph}
-			</Resizable.Panel>
-		</Resizable>
-	);
-}
-
 export default function ResultsPanel(props: ResultsPanelProps) {
 	const exec = props.exec;
-	let consoleRef: HTMLPreElement | undefined;
-	let executionRef: HTMLDivElement | undefined;
 
-	const tabs = (): TabSpec[] => [
-		...(exec.mode() === "interactive"
-			? [{ id: "step" as const, label: "Step", icon: "debug-step-over" }]
-			: []),
-		{ id: "console", label: "Console", icon: "terminal" },
-		{ id: "execution", label: "Execution", icon: "output" },
-		{ id: "msg_flow", label: "Messages", icon: "send" },
-		{ id: "vm_states", label: "States", icon: "type-hierarchy-sub" },
-	];
-
-	const highlightEdge = (_edgeId: string, edgeData: any) => {
-		props.onEdgeLines(edgeData?.lines?.length ? edgeData.lines : null);
+	const tabs = (): ResultTab[] => {
+		if (!exec.hasTrace()) return exec.checked() ? ["states"] : [];
+		return [
+			...(exec.mode() === "step" ? (["step"] as const) : []),
+			"console",
+			"execution",
+			"messages",
+			"states",
+		];
 	};
 
-	// Auto-scroll outputs to the latest line.
-	createEffect(
-		on([exec.stdout, exec.activeTab], () => {
-			if (consoleRef) consoleRef.scrollTop = consoleRef.scrollHeight;
-		}),
-	);
-	createEffect(
-		on([exec.executionOutput, exec.activeTab], () => {
-			if (executionRef) executionRef.scrollTop = executionRef.scrollHeight;
-		}),
+	const stateGraph = createMemo(() =>
+		buildStateGraph(exec.graphNodes(), exec.checked()?.path ?? []),
 	);
 
-	// ← / → walk through a linear trace while the States tab is open,
-	// unless the user is typing somewhere (editor, inputs).
-	createEffect(() => {
-		if (exec.activeTab() !== "vm_states" || exec.mode() === "check") return;
-		const handler = (event: KeyboardEvent) => {
+	// ← / → move along the timeline, unless the user is typing somewhere.
+	onMount(() => {
+		const onKeyDown = (event: KeyboardEvent) => {
 			if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
 			if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey)
 				return;
-			if (isEditableTarget(event.target)) return;
-			if (exec.traceNodes().length === 0) return;
-			const current = exec.selectedVM()?.stepIndex ?? -1;
-			exec.selectTraceStep(
-				event.key === "ArrowRight" ? current + 1 : current - 1,
-			);
+			if (event.defaultPrevented || isEditable(event.target)) return;
+			// The handles between the panels also use the arrow keys.
+			if ((event.target as Element | null)?.closest?.("[role=separator]"))
+				return;
+			if (!exec.hasTrace()) return;
 			event.preventDefault();
+			exec.selectStep(exec.cursor() + (event.key === "ArrowRight" ? 1 : -1));
 		};
-		window.addEventListener("keydown", handler);
-		onCleanup(() => window.removeEventListener("keydown", handler));
+		window.addEventListener("keydown", onKeyDown);
+		onCleanup(() => window.removeEventListener("keydown", onKeyDown));
 	});
 
-	const getSourceLines = (lines: number[]): string[] => {
-		const view = props.editor.safeEditorView?.();
-		if (!view || !lines?.length) return [];
-		const doc = view.state.doc;
-		const text = lines
-			.filter((n) => n > 0 && n <= doc.lines)
-			.map((n) => doc.line(n).text.trim())
-			.filter((line) => line !== "");
-		return [...new Set(text)];
-	};
+	const Inspector = () => (
+		<VMStateInspector
+			inspected={exec.inspected()}
+			onOpenLine={(location) => props.onOpenLine(location.file, location.line)}
+		/>
+	);
 
-	const statusActions = () => (
-		<Show when={exec.mode() === "check" && exec.counterexample().length > 0}>
-			<button
-				type="button"
-				class="status-action"
-				onClick={() => exec.replayCounterexample()}
-				title="Load the violating execution as a trace you can walk step by step"
-			>
-				<i class="codicon codicon-debug-alt" />
-				Replay counterexample
-			</button>
+	const States = () => (
+		<Show when={exec.checked()} fallback={<Inspector />}>
+			{(result) => (
+				<Resizable
+					orientation={props.layout === "right" ? "vertical" : "horizontal"}
+					class="states-layout"
+				>
+					<Resizable.Panel initialSize={0.4} minSize={0.15} class="states-pane">
+						<Inspector />
+					</Resizable.Panel>
+					<Resizable.Handle
+						class="Resizable-handle"
+						aria-label="Resize the state inspector"
+					/>
+					<Resizable.Panel initialSize={0.6} minSize={0.15} class="states-pane">
+						<Graph
+							graph={stateGraph()}
+							stateCount={result().state_count}
+							theme={props.theme}
+							selected={exec.selectedState()}
+							onSelect={exec.selectState}
+							onExpand={(state) =>
+								exec.showStates(exec.hiddenSuccessors(state))
+							}
+							onEdgeSelect={(edge) =>
+								props.onEdgeLines(edge?.lines.length ? edge.lines : null)
+							}
+						/>
+					</Resizable.Panel>
+				</Resizable>
+			)}
 		</Show>
 	);
 
-	const renderStates = () => (
-		<Switch>
-			<Match when={exec.mode() === "check" && exec.busy() === "check"}>
-				<EmptyState
-					icon="loading codicon-modifier-spin"
-					title="Model checking…"
-				>
-					Exploring every reachable state of the program.
-				</EmptyState>
-			</Match>
-			<Match when={exec.mode() === "check" && exec.checkStateCount() === 0}>
-				<EmptyState icon="type-hierarchy-sub" title="No state graph">
-					The check did not produce any state.
-				</EmptyState>
-			</Match>
-			<Match when={exec.mode() === "check"}>
-				<StatesLayout
-					id="checker-states-layout"
-					exec={exec}
-					graph={
-						<Show
-							when={exec.checkStateCount() <= MAX_VISIBLE_GRAPH_NODES}
-							fallback={
-								<EmptyState icon="graph" title="Graph too large to display">
-									{exec.checkStateCount().toLocaleString()} states were
-									explored, above the display limit of {MAX_VISIBLE_GRAPH_NODES}
-									.
-									<Show when={exec.counterexample().length > 0}>
-										{" "}
-										Use “Replay counterexample” to inspect the violating trace.
-									</Show>
-								</EmptyState>
-							}
-						>
-							<Graph
-								nodes={exec.checkGraph().nodes}
-								edges={exec.checkGraph().edges}
-								theme={props.theme}
-								onEdgeClick={highlightEdge}
-								onNodeSelect={exec.setSelectedVM}
-							/>
-						</Show>
-					}
-				/>
-			</Match>
-			<Match when={exec.traceNodes().length > 0}>
-				<StatesLayout
-					id="vm-states-layout"
-					exec={exec}
-					graph={
-						<Graph
-							nodes={exec.traceGraph().nodes}
-							edges={exec.traceGraph().edges}
-							theme={props.theme}
-							onEdgeClick={highlightEdge}
-							onNodeSelect={exec.setSelectedVM}
-							selectedNode={exec.selectedVM()?.stepIndex ?? null}
-						/>
-					}
-				/>
-			</Match>
-			<Match when={true}>
-				<EmptyState icon="type-hierarchy-sub" title="No states yet">
-					<b>Run</b> shows the states of one execution; <b>Check</b> explores
-					all of them and verifies your <code>always</code> /{" "}
-					<code>eventually</code> properties.
-				</EmptyState>
-			</Match>
-		</Switch>
-	);
-
-	const renderContent = () => (
-		<Switch>
-			<Match
-				when={exec.activeTab() === "step" && exec.mode() === "interactive"}
-			>
-				<InteractiveChoices
-					choices={exec.choices()}
-					finished={exec.interactiveFinished()}
-					deadlock={exec.interactiveDeadlock()}
-					stepCount={exec.history().length}
-					getSourceLines={getSourceLines}
-					onExecute={exec.executeStep}
-					onPreviewLines={props.onPreviewLines}
-					onUndo={exec.undoStep}
-					onRestart={exec.startInteractive}
-					onStop={exec.stopInteractive}
-				/>
-			</Match>
-
-			<Match when={exec.activeTab() === "execution"}>
-				<div class="console" ref={executionRef}>
-					<Show
-						when={exec.executionOutput() || exec.structuredError()}
-						fallback={
-							<EmptyState icon="output" title="No execution trace">
-								The instructions executed by each process will be listed here.
-							</EmptyState>
-						}
+	const Welcome = () => (
+		<div class="results-welcome">
+			<Show when={props.suggestCheck}>
+				<div class="welcome-suggestion">
+					<h4>Can this program lose an increment?</h4>
+					<p>
+						It works in most executions, but not in all of them. Check it to see
+						the steps that lead to the problem.
+					</p>
+					<button
+						type="button"
+						class="vscode-button primary"
+						onClick={() => props.onExecute("check")}
 					>
-						<Show
-							when={exec.executionError()}
-							fallback={<pre>{exec.executionOutput()}</pre>}
-						>
-							<div class="execution-error-box">
-								<Show
-									when={exec.structuredError()}
-									fallback={<pre>{exec.executionOutput()}</pre>}
-								>
-									{(error) => (
-										<>
-											<ErrorDisplay
-												error={error()}
-												onFileClick={props.onErrorFileClick}
-											/>
-											<Show
-												when={
-													exec.executionOutput() &&
-													exec.executionOutput() !== error().message
-												}
-											>
-												<pre>{exec.executionOutput()}</pre>
-											</Show>
-										</>
-									)}
-								</Show>
-							</div>
-						</Show>
-					</Show>
+						<i class="codicon codicon-workspace-trusted" />
+						Check this program
+					</button>
 				</div>
-			</Match>
-
-			<Match when={exec.activeTab() === "msg_flow"}>
-				<div class="console">
-					<Show
-						when={exec.messageFlow().length > 0}
-						fallback={
-							<EmptyState icon="send" title="No messages">
-								{exec.mode() === "check"
-									? "Message flow is shown for a single execution: use Run, Step or Replay counterexample."
-									: "Messages exchanged through channels will be drawn here."}
-							</EmptyState>
-						}
+			</Show>
+			<For each={ACTIONS}>
+				{({ action, label, icon, description }) => (
+					<button
+						type="button"
+						class="welcome-action"
+						disabled={!props.canExecute}
+						onClick={() => props.onExecute(action)}
 					>
-						<MessageFlowGraph
-							events={exec.messageFlow()}
-							editor={props.editor}
-							theme={props.theme}
-						/>
-					</Show>
-				</div>
-			</Match>
-
-			<Match when={exec.activeTab() === "vm_states"}>
-				<div class="console">{renderStates()}</div>
-			</Match>
-
-			<Match when={true}>
-				<div class="console">
-					<Show
-						when={exec.stdout() || exec.stdoutWarning()}
-						fallback={
-							<EmptyState icon="terminal" title="No output">
-								{exec.mode() === "check"
-									? "Model checking does not print. Use Run or Step to see the program output."
-									: exec.mode() === "none"
-										? `Press Run (${props.runShortcut}) to execute the program.`
-										: "The program did not print anything."}
-							</EmptyState>
-						}
-					>
-						<pre ref={consoleRef}>{exec.stdout()}</pre>
-						<Show when={exec.stdoutWarning()}>
-							{(warning) => <pre class="console-warning">{warning()}</pre>}
-						</Show>
-					</Show>
-				</div>
-			</Match>
-		</Switch>
+						<i class={`codicon codicon-${icon}`} />
+						<span>
+							<strong>{label}</strong>
+							<Show when={props.shortcuts[action]}>
+								<kbd>{props.shortcuts[action]}</kbd>
+							</Show>
+							<span class="welcome-description">{description}</span>
+						</span>
+					</button>
+				)}
+			</For>
+		</div>
 	);
 
 	return (
-		<div class="execution-content">
-			<div class="tab" role="tablist">
-				<For each={tabs()}>
-					{(tab) => (
-						<button
-							type="button"
-							role="tab"
-							aria-selected={exec.activeTab() === tab.id}
-							class="tab_button"
-							classList={{
-								active: exec.activeTab() === tab.id,
-								"execution-error":
-									tab.id === "execution" && exec.executionError(),
-								highlighted: tab.id === "step" && exec.activeTab() !== "step",
-							}}
-							onClick={() => exec.setActiveTab(tab.id)}
-							title={tab.label}
-						>
-							<i class={`codicon codicon-${tab.icon}`} />
-							<span>{tab.label}</span>
-						</button>
-					)}
-				</For>
-				<button
-					type="button"
-					class="tab-clear-button"
-					onClick={() => exec.reset()}
-					disabled={exec.mode() === "none" && !exec.status()}
-					title="Clear results"
-				>
-					<i class="codicon codicon-clear-all" />
-				</button>
-			</div>
+		<div
+			class="execution-content"
+			classList={{ wide: props.layout === "bottom" }}
+		>
+			<Summary
+				exec={exec}
+				onOpenLine={props.onOpenLine}
+				onRepeat={() => {
+					const mode = exec.mode();
+					if (mode) props.onExecute(mode);
+				}}
+			/>
 
-			<Show when={exec.status()}>
-				{(status) => (
-					<div class={`status-banner tone-${status().tone}`} role="status">
-						<i
-							class={`codicon codicon-${status().icon}${status().tone === "busy" ? " codicon-modifier-spin" : ""}`}
-						/>
-						<div class="status-text">
-							<div class="status-title">{status().title}</div>
-							<Show when={status().detail}>
-								<div class="status-detail">{status().detail}</div>
-							</Show>
-						</div>
-						{statusActions()}
-					</div>
-				)}
+			<Show when={!exec.busy() && exec.mode() === null}>
+				<Welcome />
 			</Show>
 
-			<div class="tab-content">{renderContent()}</div>
+			<Show when={tabs().length > 0}>
+				<div class="results-views">
+					<Show when={exec.hasTrace()}>
+						<Timeline exec={exec} onOpenLine={props.onOpenLine} />
+					</Show>
+					<Show when={tabs().length > 1}>
+						<div class="tab" role="tablist" aria-label="Views of the execution">
+							<For each={tabs()}>
+								{(tab) => (
+									<button
+										type="button"
+										role="tab"
+										aria-selected={exec.activeTab() === tab}
+										class="tab_button"
+										classList={{ active: exec.activeTab() === tab }}
+										onClick={() => exec.setActiveTab(tab)}
+									>
+										<i class={`codicon codicon-${TAB_LABELS[tab].icon}`} />
+										<span>{TAB_LABELS[tab].label}</span>
+									</button>
+								)}
+							</For>
+						</div>
+					</Show>
+					<div class="tab-content">
+						<Switch>
+							<Match when={exec.activeTab() === "step"}>
+								<InteractiveChoices
+									exec={exec}
+									onPreviewLines={props.onPreviewLines}
+								/>
+							</Match>
+							<Match when={exec.activeTab() === "execution"}>
+								<StepList exec={exec} />
+							</Match>
+							<Match when={exec.activeTab() === "messages"}>
+								<Show
+									when={exec.messages().length > 0}
+									fallback={
+										<EmptyState icon="send" title="No messages">
+											The messages exchanged through channels are drawn here.
+										</EmptyState>
+									}
+								>
+									<MessageGraph
+										events={exec.messages()}
+										processNames={exec.processNames()}
+										cursor={exec.cursor()}
+										onSelectStep={exec.selectStep}
+										theme={props.theme}
+									/>
+								</Show>
+							</Match>
+							<Match when={exec.activeTab() === "states"}>
+								<States />
+							</Match>
+							<Match when={exec.activeTab() === "console"}>
+								<Show
+									when={exec.steps().some((step) => step.output.length > 0)}
+									fallback={
+										<EmptyState icon="terminal" title="No output">
+											The program did not print anything.
+										</EmptyState>
+									}
+								>
+									<Console exec={exec} />
+								</Show>
+							</Match>
+						</Switch>
+					</div>
+				</div>
+			</Show>
 		</div>
 	);
 }

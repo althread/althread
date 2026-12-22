@@ -12,26 +12,8 @@
 .interactive-toolbar {
 	display: flex;
 	align-items: center;
-	justify-content: space-between;
 	gap: 8px;
 	flex-wrap: wrap;
-}
-
-.interactive-step-count {
-	font-size: 12px;
-	color: var(--app-text-soft);
-	text-transform: uppercase;
-	letter-spacing: 0.05em;
-}
-
-.interactive-step-count strong {
-	color: var(--app-text);
-	font-size: 13px;
-}
-
-.interactive-toolbar-actions {
-	display: flex;
-	gap: 4px;
 }
 
 .interactive-hint {
@@ -101,13 +83,6 @@
 	white-space: nowrap;
 }
 
-.choice-pid {
-	margin-left: 4px;
-	color: var(--app-text-soft);
-	font-weight: 400;
-	font-size: 11px;
-}
-
 .choice-code {
 	display: flex;
 	flex-direction: column;
@@ -118,20 +93,11 @@
 }
 
 .choice-code code {
+	font: inherit;
 	color: var(--app-text);
 	white-space: nowrap;
 	overflow: hidden;
 	text-overflow: ellipsis;
-}
-
-.choice-message-op {
-	color: var(--app-syntax-type);
-	font-size: 11px;
-	font-style: italic;
-}
-
-.choice-message-op .codicon {
-	font-size: 10px;
 }
 
 .choice-go {

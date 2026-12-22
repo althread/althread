@@ -1,3 +1,4 @@
+import type { InspectedState } from "@hooks/useExecution";
 import {
 	createEffect,
 	createMemo,
@@ -6,12 +7,7 @@ import {
 	For,
 	Show,
 } from "solid-js";
-import type {
-	ChannelState,
-	VMState,
-	VMStateSelection,
-} from "../../types/vm-state";
-import { stableStringify } from "../../utils/graphBuilders";
+import type { ChannelState, SourceLine, VMState } from "../../types/vm-state";
 import GlobalsDisplay from "../shared/GlobalsDisplay";
 import InFlightMessagesDisplay from "../shared/InFlightMessagesDisplay";
 import ProcessStateCard from "../shared/ProcessStateCard";
@@ -19,8 +15,8 @@ import "../shared/Section.css";
 import "./VMStateInspector.css";
 
 interface VMStateInspectorProps {
-	node: VMStateSelection | null;
-	onClose: () => void;
+	inspected: InspectedState | null;
+	onOpenLine: (location: SourceLine) => void;
 }
 
 const signatureCache = new WeakMap<
@@ -32,11 +28,8 @@ function getSignaturesFor(vm: VMState) {
 	let sigs = signatureCache.get(vm);
 	if (!sigs) {
 		sigs = {
-			globals: stableStringify(vm.globals),
-			messages: stableStringify({
-				p: vm.pending_deliveries,
-				w: vm.waiting_send,
-			}),
+			globals: JSON.stringify(vm.globals),
+			messages: JSON.stringify([vm.pending_deliveries, vm.waiting_send]),
 		};
 		signatureCache.set(vm, sigs);
 	}
@@ -54,16 +47,7 @@ export default function VMStateInspector(props: VMStateInspectorProps) {
 	const [globalsChanged, setGlobalsChanged] = createSignal(false);
 	const [messagesChanged, setMessagesChanged] = createSignal(false);
 
-	const state = createMemo((): VMState | null => {
-		return props.node?.vm ?? null;
-	});
-
-	const title = () => {
-		const node = props.node;
-		if (node?.stepIndex !== undefined) return `Step ${node.stepIndex}`;
-		if (node?.nodeIndex !== undefined) return `State ${node.nodeIndex}`;
-		return "State Details";
-	};
+	const state = createMemo(() => props.inspected?.state ?? null);
 
 	const getChannelsForProcess = (pid: number): ChannelState[] => {
 		const s = state();
@@ -75,28 +59,26 @@ export default function VMStateInspector(props: VMStateInspectorProps) {
 	// We also track changes for those that are collapsed.
 	let lastSeenGlobalsRaw = "";
 	let lastSeenMessagesRaw = "";
-	let lastNode: VMStateSelection | null = null;
+	let initialized = false;
 	let wasGlobalsCollapsed = false;
 	let wasMessagesCollapsed = false;
 
 	// Auto-collapse decisions effect
 	createEffect(() => {
 		const s = state();
-		const node = props.node;
-
-		if (!s || !node) return;
+		if (!s) return;
 
 		const isGlobalsEmpty = Object.keys(s.globals).length === 0;
 		const isMessagesEmpty =
 			s.pending_deliveries.length === 0 && s.waiting_send.length === 0;
 
 		// Default collapse purely on first selection. Preserve user choices afterwards.
-		if (lastNode === null) {
+		if (!initialized) {
 			if (isGlobalsEmpty) setGlobalsCollapsed(true);
 			if (isMessagesEmpty) setMessagesCollapsed(true);
 		}
 
-		lastNode = node;
+		initialized = true;
 	});
 
 	// Change tracking effect
@@ -180,33 +162,16 @@ export default function VMStateInspector(props: VMStateInspectorProps) {
 			<div class="inspector-header">
 				<div class="header-title">
 					<i class="codicon codicon-debug-console"></i>
-					<span>{title()}</span>
-					<Show
-						when={
-							props.node?.level !== undefined &&
-							props.node?.stepIndex === undefined
-						}
-					>
-						<span class="header-subtitle">depth {props.node?.level}</span>
+					<span>{props.inspected?.title ?? "State"}</span>
+					<Show when={props.inspected?.subtitle}>
+						{(subtitle) => <span class="header-subtitle">{subtitle()}</span>}
 					</Show>
 				</div>
-				<button
-					type="button"
-					class="close-btn"
-					onClick={props.onClose}
-					title="Close Inspector"
-				>
-					<i class="codicon codicon-close"></i>
-				</button>
 			</div>
 
 			<Show
 				when={state()}
-				fallback={
-					<div class="inspector-empty-state">
-						Select a node in the graph to inspect its state
-					</div>
-				}
+				fallback={<div class="inspector-empty-state">Loading the state…</div>}
 			>
 				{(vmState) => (
 					<div class="inspector-sections">
@@ -264,6 +229,7 @@ export default function VMStateInspector(props: VMStateInspectorProps) {
 											<ProcessStateCard
 												process={prog}
 												channels={getChannelsForProcess(prog.pid)}
+												onOpenLine={props.onOpenLine}
 											/>
 										)}
 									</For>

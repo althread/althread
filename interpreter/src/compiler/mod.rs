@@ -8,6 +8,7 @@ pub mod ltl;
 pub mod prescan;
 pub mod stdlib;
 
+use crate::ast::node::Node;
 use crate::ast::statement::expression::LocalExpressionNode;
 use crate::checker::ltl::ast::LtlExpression;
 use crate::checker::ltl::compiled::CompiledLtlExpression;
@@ -28,7 +29,7 @@ pub struct FunctionDefinition {
     pub is_private: bool,
 }
 
-#[derive(Debug,Clone)]
+#[derive(Debug, Clone)]
 pub struct InstructionBuilderOk {
     pub instructions: Vec<Instruction>,
 
@@ -45,6 +46,12 @@ pub struct InstructionBuilderOk {
 
     /// Debug information for local variables in this builder's scope
     pub debug_variables: Vec<LocalVariableDebugInfo>,
+}
+
+impl Default for InstructionBuilderOk {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl InstructionBuilderOk {
@@ -70,17 +77,17 @@ impl InstructionBuilderOk {
         let off_set = self.instructions.len();
         self.instructions.extend(other.instructions);
 
-        for (k, v) in other.break_indexes.iter() {
+        for (k, v) in &other.break_indexes {
             self.break_indexes
                 .entry(k.clone())
-                .or_insert_with(Vec::new)
+                .or_default()
                 .extend(v.iter().map(|x| x + off_set));
         }
 
-        for (k, v) in other.continue_indexes.iter() {
+        for (k, v) in &other.continue_indexes {
             self.continue_indexes
                 .entry(k.clone())
-                .or_insert_with(Vec::new)
+                .or_default()
                 .extend(v.iter().map(|x| x + off_set));
         }
 
@@ -122,9 +129,9 @@ impl InstructionBuilderOk {
         }
     }
     pub fn contains_jump(&self) -> bool {
-        self.break_indexes.len() > 0
-            || self.continue_indexes.len() > 0
-            || self.return_indexes.len() > 0
+        !self.break_indexes.is_empty()
+            || !self.continue_indexes.is_empty()
+            || !self.return_indexes.is_empty()
     }
 }
 
@@ -164,6 +171,12 @@ pub struct CompilationContext {
     pub undefined_channels: HashMap<(String, String), (Vec<DataType>, Pos)>,
 }
 
+impl Default for CompilationContext {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl CompilationContext {
     pub fn new() -> Self {
         Self {
@@ -193,7 +206,7 @@ pub struct CompilerState {
     // add always and eventually conditions
     pub always_conditions: Vec<(HashSet<String>, Vec<String>, LocalExpressionNode, Pos)>,
 
-    pub ltl_formulas: Vec<LtlExpression>,
+    pub ltl_formulas: Vec<Node<LtlExpression>>,
 
     pub user_functions: HashMap<String, FunctionDefinition>,
     pub global_table: HashMap<String, Variable>,
@@ -306,11 +319,11 @@ impl CompilerState {
         &mut self.always_conditions
     }
 
-    pub fn ltl_formulas(&self) -> &Vec<LtlExpression> {
+    pub fn ltl_formulas(&self) -> &Vec<Node<LtlExpression>> {
         &self.ltl_formulas
     }
 
-    pub fn ltl_formulas_mut(&mut self) -> &mut Vec<LtlExpression> {
+    pub fn ltl_formulas_mut(&mut self) -> &mut Vec<Node<LtlExpression>> {
         &mut self.ltl_formulas
     }
     pub fn programs_code(&self) -> &HashMap<String, ProgramCode> {
@@ -326,7 +339,7 @@ impl CompilerState {
     /// Returns the number of variables that were popped.
     pub fn unstack_current_depth(&mut self) -> usize {
         let mut unstack_len = 0;
-        while self.program_stack.len() > 0
+        while !self.program_stack.is_empty()
             && self.program_stack.last().unwrap().depth == self.current_stack_depth
         {
             self.program_stack.pop();
@@ -346,7 +359,7 @@ impl CompilerState {
     ) -> usize {
         let current_ip = builder.instructions.len();
         let mut unstack_len = 0;
-        while self.program_stack.len() > 0
+        while !self.program_stack.is_empty()
             && self.program_stack.last().unwrap().depth == self.current_stack_depth
         {
             let var = self.program_stack.last().unwrap();
@@ -381,7 +394,7 @@ pub struct CompiledProject {
     /// The second element is the two instructions that are used to check the condition
     /// (the first in struction is the read operation and the second is the expression)
     pub always_conditions: Vec<(HashSet<String>, Vec<String>, LocalExpressionNode, Pos)>,
-    pub ltl_formulas: Vec<LtlExpression>,
+    pub ltl_formulas: Vec<Node<LtlExpression>>,
     pub compiled_ltl_formulas: Vec<CompiledLtlExpression>,
 
     pub stdlib: Rc<stdlib::Stdlib>,
@@ -395,10 +408,10 @@ impl fmt::Display for CompiledProject {
         writeln!(f, "Project:")?;
 
         writeln!(f, "- shared memory:")?;
-        for (k, v) in self.global_memory.iter() {
+        for (k, v) in &self.global_memory {
             writeln!(f, "{}: {}", k, v)?;
         }
-        for (k, v) in self.programs_code.iter() {
+        for (k, v) in &self.programs_code {
             writeln!(f, "- program '{}':", k)?;
             writeln!(f, "{}", v)?;
         }

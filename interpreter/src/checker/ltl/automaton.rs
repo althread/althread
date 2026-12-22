@@ -211,6 +211,17 @@ impl BuchiAutomaton {
             until_constraints,
         }
     }
+
+    /// True if every infinite run through this state is accepted: the state has
+    /// no obligation on the future, so the violation is already certain.
+    pub fn accepts_every_continuation(&self, state_id: usize) -> bool {
+        self.states.get(state_id).is_some_and(|state| {
+            !state
+                .formulas
+                .iter()
+                .any(|formula| matches!(formula, CompiledLtlExpression::Next(_)))
+        })
+    }
 }
 
 // Helpers

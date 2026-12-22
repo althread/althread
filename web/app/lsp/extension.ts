@@ -1,5 +1,5 @@
 import { type CompletionContext, snippet } from "@codemirror/autocomplete";
-import { linter, lintGutter } from "@codemirror/lint";
+import { linter } from "@codemirror/lint";
 import {
 	EditorSelection,
 	type Extension,
@@ -35,6 +35,18 @@ export interface LanguageOptions {
 	) => void;
 	onWorkspaceChange?: (files: Record<string, string>) => void;
 }
+
+/**
+ * The client shared by all the editors. It owns a worker, and only sends the
+ * files that changed since the last request.
+ */
+let sharedClient: LanguageClient | undefined;
+const languageClient = (): LanguageClient => {
+	if (!sharedClient || sharedClient.isClosed)
+		sharedClient = new LanguageClient();
+	return sharedClient;
+};
+
 const kinds: Record<number, string> = {
 	2: "method",
 	3: "function",
@@ -96,7 +108,6 @@ export function languageExtensions(options: LanguageOptions): {
 } {
 	const signatureField = createSignatureField();
 	const panelField = createPanelField();
-	let client: LanguageClient | undefined;
 	let disposed = false;
 	const uri = pathToUri(options.filePath);
 	const files = (text: string) => ({
@@ -110,8 +121,7 @@ export function languageExtensions(options: LanguageOptions): {
 	): Promise<RequestResults[K]> => {
 		if (disposed)
 			return Promise.reject(new Error("Editor language session closed"));
-		client ??= new LanguageClient();
-		return client.request(method, params, files(text));
+		return languageClient().request(method, params, files(text));
 	};
 	const at = (text: string, offset: number) => ({
 		textDocument: { uri },
@@ -252,12 +262,17 @@ export function languageExtensions(options: LanguageOptions): {
 										updated[path] = applyTextEdits(snapshot[path], edits);
 									}
 									options.onWorkspaceChange?.(updated);
-									if (updated[options.filePath] !== undefined)
+									const renamed = updated[options.filePath];
+									// The workspace may have updated this editor already.
+									if (
+										renamed !== undefined &&
+										renamed !== view.state.doc.toString()
+									)
 										view.dispatch({
 											changes: {
 												from: 0,
 												to: view.state.doc.length,
-												insert: updated[options.filePath],
+												insert: renamed,
 											},
 											userEvent: "input.rename",
 										});
@@ -327,7 +342,10 @@ export function languageExtensions(options: LanguageOptions): {
 	const lifecycle = ViewPlugin.fromClass(
 		class {
 			private timer: ReturnType<typeof setTimeout> | undefined;
-			constructor(private view: EditorView) {}
+			constructor(private view: EditorView) {
+				// The same extension is created again when the file is reopened.
+				disposed = false;
+			}
 			update(update: ViewUpdate) {
 				if (!update.docChanged && !update.selectionSet && !update.focusChanged)
 					return;
@@ -378,7 +396,6 @@ export function languageExtensions(options: LanguageOptions): {
 			destroy() {
 				disposed = true;
 				clearTimeout(this.timer);
-				client?.dispose();
 			}
 		},
 	);
@@ -388,7 +405,6 @@ export function languageExtensions(options: LanguageOptions): {
 			lifecycle,
 			signatureField,
 			panelField,
-			lintGutter(),
 			linter(
 				async (view) => {
 					if (view.state.readOnly) return [];

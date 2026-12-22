@@ -1,78 +1,51 @@
 import { styleTags, tags as t } from "@lezer/highlight";
-import { ProgName } from "./parser.terms";
 
 export const althreadHighlight = styleTags({
-  // Control and keywords
-  "AtomicStatement/atomic AtomicStatement/@": t.modifier,
-  "WhileStatement/while WaitStatement/await IfStatement/if IfStatement/else ReceiveExpression/receive SendExpression/send RunExpression/run ForStatement/for LoopStatement/loop ForStatement/in ReturnStatement/return BreakLoopStatement/break BreakLoopStatement/continue UnaryExpression/void": t.controlKeyword,
-  "ImportItem/as": t.operatorKeyword,
-  "VariableDeclaration/let VariableDeclaration/const SharedDeclaration/let SharedDeclaration/const ChannelDeclarationStatement/channel": t.definitionKeyword,
+	// Keywords
+	"main program shared import fn always check PrivateDirective/...":
+		t.moduleKeyword,
+	"let const channel label": t.definitionKeyword,
+	"if else while for loop in break continue return await seq first receive send run":
+		t.controlKeyword,
+	"AtomicStatement/atomic AtomicStatement/@": t.modifier,
+	as: t.operatorKeyword,
+	// Formulas
+	"TemporalExpression/always TemporalExpression/eventually TemporalExpression/until exists":
+		t.special(t.keyword),
 
-  // LTL / Formula keywords (different color)
-  "LtlUnaryExpression/eventually LtlUnaryExpression/always LtlBinaryExpression/until": t.special(t.keyword),
-  "LtlIfExpression/if LtlIfExpression/else LtlForExpression/for LtlForExpression/in": t.special(t.keyword),
+	// Names
+	LocalVariableName: t.variableName,
+	SharedVariableName: t.propertyName,
+	"self Dollar": t.self,
+	PropertyName: t.propertyName,
+	LabelName: t.labelName,
+	TypeName: t.typeName,
+	ProgName: t.className,
+	"FunctionBlock/FnName": t.function(t.definition(t.variableName)),
+	"CallExpression/Variable/LocalVariableName CallExpression/Variable/SharedVariableName CallExpression/MemberExpression/PropertyName":
+		t.function(t.variableName),
+	"ImportPath ImportAlias": t.namespace,
+	"ChannelPath ChannelPath/in": t.propertyName,
 
-  // Block declaration keywords (Bolder/Distinct)
-  "MainBlock/main ProgramBlock/program GlobalBlock/shared ImportBlock/import FunctionBlock/fn ConditionBlock/Condition/always ConditionBlock/Condition/check": t.moduleKeyword,
+	// Literals
+	Number: t.number,
+	String: t.string,
+	BooleanLiteral: t.bool,
+	null: t.null,
 
-  "PrivateDirective": t.moduleKeyword,
-  "PrivateDirective/private": t.moduleKeyword,
-  
-  // Function highlighting
-  "FunctionBlock/FnName": t.function(t.definition(t.variableName)),
-  "CallExpression/FnName": t.function(t.variableName),
-  "FnName": t.function(t.variableName),
+	// Operators and punctuation
+	"=": t.definitionOperator,
+	ArithOp: t.arithmeticOperator,
+	LogicOp: t.logicOperator,
+	BitOp: t.bitwiseOperator,
+	"CompareOp ..": t.compareOperator,
+	"-> =>": t.function(t.punctuation),
+	"( )": t.paren,
+	"[ ]": t.squareBracket,
+	"{ }": t.brace,
+	".": t.derefOperator,
+	", ; : ImportSlash": t.separator,
 
-  "RunExpression/ProgName": t.function(t.variableName),
-  "ProgName": t.function(t.variableName),
-
-  "MemberExpression > identifier:first-child": t.namespace,
-  "CallExpression/MemberExpression > identifier:last-child": t.function(t.variableName),
-  "MemberExpression > identifier:last-child": t.propertyName,
-
-
-  "MemberExpression/object": t.namespace,
-  "CallExpression/MemberExpression/property": t.function(t.variableName),
-  "MemberExpression/property": t.propertyName,
-
-  // Import highlighting
-  "ImportBlock/as": t.operatorKeyword,
-  "ImportBlock/ImportList/ImportItem/ImportPath": t.namespace,
-  "ImportBlock/ImportList/ImportItem/ImportAlias": t.namespace,
-  ImportPath: t.namespace,
-  ImportAlias: t.namespace,
-  ImportSlash: t.separator,
-  
-  TemplateString: t.special(t.string),
-  super: t.atom,
-  BooleanLiteral: t.bool,
-  this: t.self,
-  null: t.null,
-  Star: t.modifier,
-  "TypeToken": t.typeName,
-  
-  "Variable/self": t.self,
-  LocalVariableName: t.variableName,
-  SharedVariableName: t.propertyName,
-  ProgName: t.className,
-  
-  // Operators and punctuation
-  UpdateOp: t.updateOperator,
-  "LineComment": t.lineComment,
-  "BlockComment": t.blockComment,
-  Number: t.number,
-  String: t.string,
-  ArithOp: t.arithmeticOperator,
-  LogicOp: t.logicOperator,
-  BitOp: t.bitwiseOperator,
-  CompareOp: t.compareOperator,
-  RegExp: t.regexp,
-  Equals: t.definitionOperator,
-  Arrow: t.function(t.punctuation),
-  "( )": t.paren,
-  "[ ]": t.squareBracket,
-  "{ }": t.brace,
-  "InterpolationStart InterpolationEnd": t.special(t.brace),
-  ".": t.derefOperator,
-  ", ;": t.separator,
+	LineComment: t.lineComment,
+	BlockComment: t.blockComment,
 });

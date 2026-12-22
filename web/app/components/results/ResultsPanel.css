@@ -16,33 +16,6 @@
 	overflow: visible;
 }
 
-.execution-content .tab_button.highlighted {
-	color: var(--ifm-color-primary);
-}
-
-.tab-clear-button {
-	margin-left: auto;
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	padding: 0 10px;
-	background: none;
-	border: none;
-	color: var(--app-text-soft);
-	cursor: pointer;
-	border-radius: 4px;
-}
-
-.tab-clear-button:hover:not(:disabled) {
-	color: var(--app-text);
-	background: var(--app-surface-hover);
-}
-
-.tab-clear-button:disabled {
-	opacity: 0.35;
-	cursor: default;
-}
-
 /* ---- Status banner -------------------------------------------------------- */
 
 .status-banner {
@@ -124,23 +97,40 @@
 
 /* ---- Content -------------------------------------------------------------- */
 
-.execution-content .console {
-	padding: 0;
+.results-views {
+	display: flex;
+	flex-direction: column;
+	flex: 1 1 0%;
+	min-width: 0;
+	min-height: 0;
 }
 
-.execution-content .console > pre {
-	padding: 14px 16px;
+/* Below the editor: the verdict and the views are side by side. */
+.execution-content.wide {
+	flex-direction: row;
 }
 
-.execution-content .console > pre.console-warning {
-	flex: 0 0 auto;
-	color: var(--app-accent-red);
-	border-top: 1px solid var(--app-border);
+.execution-content.wide .summary {
+	flex: 0 0 min(400px, 38%);
+	max-height: none;
+	border-right: 1px solid var(--app-border);
+}
+
+.execution-content.wide .summary:only-child {
+	flex: 1;
+}
+
+.execution-content.wide .summary:empty {
+	display: none;
+}
+
+/* Nothing else to show, e.g. for a syntax error. */
+.execution-content .summary:only-child {
+	flex: 1;
+	max-height: none;
 }
 
 .states-layout {
-	display: flex;
-	flex-direction: column;
 	height: 100%;
 	width: 100%;
 }
@@ -223,19 +213,89 @@
 	cursor: default;
 }
 
-/* Narrow panel: only the active tab keeps its label. */
-@container right-panel (max-width: 560px) {
-	.execution-content .tab_button:not(.active) span {
-		display: none;
-	}
-	.execution-content .tab_button {
-		padding: 10px;
-	}
+/* ---- Nothing executed yet --------------------------------------------------- */
+
+.results-welcome {
+	flex: 1;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 16px;
+	overflow-y: auto;
 }
 
-@container right-panel (max-width: 340px) {
-	.execution-content .tab_button span,
-	.icon-button span {
+.welcome-suggestion {
+	margin-bottom: 8px;
+	padding: 14px 16px;
+	border: 1px solid var(--ifm-color-primary);
+	border-radius: var(--app-radius-lg);
+	background: color-mix(in srgb, var(--ifm-color-primary) 8%, transparent);
+	font-size: 13px;
+	line-height: 1.5;
+}
+
+.welcome-suggestion h4 {
+	margin: 0;
+	font-size: 14px;
+	color: var(--app-text);
+}
+
+.welcome-suggestion p {
+	margin: 4px 0 12px;
+	color: var(--app-text-muted);
+}
+
+.welcome-action {
+	display: flex;
+	align-items: flex-start;
+	gap: 12px;
+	padding: 10px 12px;
+	border: 1px solid var(--app-border);
+	border-radius: var(--app-radius);
+	background: none;
+	font: inherit;
+	font-size: 13px;
+	line-height: 1.5;
+	color: var(--app-text);
+	text-align: left;
+	cursor: pointer;
+}
+
+.welcome-action:hover:not(:disabled) {
+	background: var(--app-surface-hover);
+	border-color: var(--app-border-strong);
+}
+
+.welcome-action:disabled {
+	opacity: 0.5;
+	cursor: not-allowed;
+}
+
+.welcome-action > .codicon {
+	margin-top: 2px;
+	color: var(--ifm-color-primary);
+}
+
+.welcome-action kbd {
+	margin-left: 8px;
+	font-family: inherit;
+	font-size: 11px;
+	color: var(--app-text-soft);
+}
+
+.welcome-description {
+	display: block;
+	font-size: 12.5px;
+	color: var(--app-text-soft);
+}
+
+/* Narrow panel: the labels stay, without the icons. */
+@container right-panel (max-width: 480px) {
+	.execution-content .tab_button {
+		padding: 10px 8px;
+	}
+	.execution-content .tab_button .codicon {
 		display: none;
 	}
 }

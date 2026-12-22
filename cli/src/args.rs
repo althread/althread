@@ -114,6 +114,11 @@ pub struct CheckCommand {
     /// max number of states to explore
     #[clap(long, default_value_t = 100_000)]
     pub max_states: u64,
+
+    /// Do not report states where every remaining process is blocked, for
+    /// programs whose processes are meant to wait forever
+    #[clap(long)]
+    pub allow_deadlock: bool,
 }
 
 /// Runs an Althread input file

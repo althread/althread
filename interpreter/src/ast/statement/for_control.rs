@@ -71,7 +71,7 @@ impl InstructionBuilder for Node<ForControl> {
         });
         // push the iterator index
         state.program_stack.push(Variable {
-            name: "".to_string(),
+            name: String::new(),
             datatype: list_type.clone(),
             declare_pos: Some(self.value.identifier.pos.clone()),
             depth: state.current_stack_depth,
@@ -184,10 +184,10 @@ impl InstructionBuilder for Node<ForControl> {
                 let builder_len = builder.instructions.len();
                 if let InstructionType::Break {
                     jump, unstack_len, ..
-                } = &mut builder.instructions[*idx as usize].control
+                } = &mut builder.instructions[*idx].control
                 {
                     *jump = (builder_len - idx) as i64;
-                    *unstack_len = *unstack_len - stack_len;
+                    *unstack_len -= stack_len;
                 } else {
                     panic!("Expected Break instruction");
                 }
@@ -196,10 +196,10 @@ impl InstructionBuilder for Node<ForControl> {
             for idx in builder.continue_indexes.get("").unwrap_or(&Vec::new()) {
                 if let InstructionType::Break {
                     jump, unstack_len, ..
-                } = &mut builder.instructions[*idx as usize].control
+                } = &mut builder.instructions[*idx].control
                 {
                     *jump = -(*idx as i64);
-                    *unstack_len = *unstack_len - stack_len;
+                    *unstack_len -= stack_len;
                 } else {
                     panic!("Expected Break instruction");
                 }

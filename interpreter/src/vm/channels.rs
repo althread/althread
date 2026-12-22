@@ -1,276 +1,229 @@
-use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
-    hash::{Hash, Hasher},
-};
+use std::{collections::BTreeSet, fmt, hash::Hash, rc::Rc};
 
 use crate::ast::token::literal::Literal;
 
-pub type ChannelsState = BTreeMap<(usize, String), Vec<Literal>>;
+use super::vec_map::VecMap;
+
+/// A channel end: (process id, channel name). Names borrow from the compiled
+/// project, so states never allocate them.
+pub type ChannelKey<'a> = (usize, &'a str);
 
 /// Key for a directed link that carries in-flight messages.
 /// (from_pid, from_channel, to_pid, to_channel)
-pub type ChannelLinkKey = (usize, String, usize, String);
-pub type PendingDeliveriesState = BTreeMap<ChannelLinkKey, Vec<Literal>>;
+pub type ChannelLinkKey<'a> = (usize, &'a str, usize, &'a str);
 
-#[derive(Debug, PartialEq, Eq, Hash, Clone)]
-pub struct Channels {
-    /// states represent the input buffer of the channel
-    /// that a process can read from.
-    /// The key is a tuple of the program id and the channel name
-    /// The value is a vector of literals
-    /// the literals are tuples of the values that are sent
-    states: ChannelsState,
-    connections: BTreeMap<(usize, String), (usize, String)>,
-    waiting_send: ChannelsState,
+pub type ChannelsState<'a> = VecMap<ChannelKey<'a>, Vec<Message>>;
+pub type PendingDeliveriesState<'a> = VecMap<ChannelLinkKey<'a>, Vec<Message>>;
+pub type ConnectionsState<'a> = VecMap<ChannelKey<'a>, ChannelKey<'a>>;
+
+/// A message with the identity of the send that produced it.
+///
+/// Programs only see the payload. The sender and its clock identify one send in
+/// an execution trace, and are ignored when the checker compares states.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Message {
+    pub sender: usize,
+    pub clock: usize,
+    pub payload: Rc<Literal>,
+}
+
+impl fmt::Display for Message {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "(({}, {}), {})", self.sender, self.clock, self.payload)
+    }
+}
+
+/// All the channels of a VM. Each map is copied only by the step that changes it.
+#[derive(Debug, PartialEq, Eq, Hash, Clone, Default)]
+pub struct Channels<'a> {
+    /// The input buffer of each channel that a process can read from.
+    states: Rc<ChannelsState<'a>>,
+    connections: Rc<ConnectionsState<'a>>,
+    /// Messages sent on a channel that is not connected yet.
+    waiting_send: Rc<ChannelsState<'a>>,
 
     /// Messages that have been sent but not yet delivered to the receiver mailbox.
-    /// Keyed by (from_pid, from_channel, to_pid, to_channel).
-    /// Delivery preserves per-link FIFO.
-    pending_deliveries: PendingDeliveriesState,
+    /// Delivery preserves per-link FIFO. Empty queues are removed.
+    pending_deliveries: Rc<PendingDeliveriesState<'a>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct ReceiverInfo {
-    pub program_id: usize,
-    pub channel_name: String,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct DeliveryInfo {
+pub struct DeliveryInfo<'a> {
     pub from_program_id: usize,
-    pub from_channel_name: String,
-    pub to: ReceiverInfo,
-    pub message: Literal,
+    pub to_program_id: usize,
+    pub to_channel_name: &'a str,
+    pub message: Message,
 }
 
-impl Channels {
+impl<'a> Channels<'a> {
     pub fn new() -> Self {
-        Self {
-            states: BTreeMap::new(),
-            connections: BTreeMap::new(),
-            waiting_send: BTreeMap::new(),
-            pending_deliveries: BTreeMap::new(),
-        }
+        Self::default()
     }
 
-    /**
-     * Send values to a channel. If the channel is not connected, the values are stored and the proc is waiting
-     */
-    pub fn send(
-        &mut self,
-        program_id: usize,
-        channel_name: String,
-        value: Literal,
-        clock: usize,
-    ) -> Option<ReceiverInfo> {
-        let msg = Literal::Tuple(vec![
-            Literal::Tuple(vec![
-                Literal::Int(program_id as i64),
-                Literal::Int(clock as i64),
-            ]),
-            value,
-        ]);
-        //^ added sender id to let the receiver know who sent a msg
-        if let Some((to_program_id, to_channel_name)) =
-            self.connections.get(&(program_id, channel_name.clone()))
+    /// Send a value to a channel. The message is kept aside until the channel is
+    /// connected.
+    pub fn send(&mut self, program_id: usize, channel_name: &'a str, value: Literal, clock: usize) {
+        let message = Message {
+            sender: program_id,
+            clock,
+            payload: Rc::new(value),
+        };
+        let queue = if let Some(&(to_pid, to_channel)) =
+            self.connections.get(&(program_id, channel_name))
         {
-            let to_program_id = *to_program_id;
-            let to_channel_name = to_channel_name.clone();
-            let link_key: ChannelLinkKey = (
+            Rc::make_mut(&mut self.pending_deliveries).get_or_default((
                 program_id,
                 channel_name,
-                to_program_id,
-                to_channel_name.clone(),
-            );
-            self.pending_deliveries
-                .entry(link_key)
-                .or_insert_with(Vec::new)
-                .push(msg);
-
-            return Some(ReceiverInfo {
-                program_id: to_program_id,
-                channel_name: to_channel_name,
-            });
-        }
-
-        self.waiting_send
-            .entry((program_id, channel_name))
-            .or_insert(vec![])
-            .push(msg);
-
-        None
+                to_pid,
+                to_channel,
+            ))
+        } else {
+            Rc::make_mut(&mut self.waiting_send).get_or_default((program_id, channel_name))
+        };
+        queue.reserve_exact(1);
+        queue.push(message);
     }
 
-    /**
-     * Connect a proc to another proc
-     * If the sender proc was waiting to send on the channel, it will send the values
-     */
+    /// Connect a channel to the channel of another process. Messages that were
+    /// waiting for the connection become deliverable.
     pub fn connect(
         &mut self,
         program_id: usize,
-        channel_name: String,
+        channel_name: &'a str,
         to_program_id: usize,
-        to_channel_name: String,
-    ) -> Result<bool, String> {
-        if self
-            .connections
-            .contains_key(&(program_id, channel_name.clone()))
-        {
+        to_channel_name: &'a str,
+    ) -> Result<(), String> {
+        let from = (program_id, channel_name);
+        if self.connections.contains_key(&from) {
             return Err("This channel name is already used as a source on this process".into());
         }
-        self.connections.insert(
-            (program_id, channel_name.clone()),
-            (to_program_id, to_channel_name.clone()),
-        );
+        Rc::make_mut(&mut self.connections).insert(from, (to_program_id, to_channel_name));
 
-        if let Some(values) = self
-            .waiting_send
-            .remove(&(program_id, channel_name.clone()))
-        {
-            let link_key: ChannelLinkKey = (
-                program_id,
-                channel_name.clone(),
-                to_program_id,
-                to_channel_name.clone(),
-            );
-            self.pending_deliveries
-                .entry(link_key)
-                .or_insert_with(Vec::new)
-                .extend(values);
-            return Ok(true);
+        if self.waiting_send.contains_key(&from) {
+            let messages = Rc::make_mut(&mut self.waiting_send)
+                .remove(&from)
+                .unwrap_or_default();
+            Rc::make_mut(&mut self.pending_deliveries)
+                .get_or_default((program_id, channel_name, to_program_id, to_channel_name))
+                .extend(messages);
         }
-        Ok(false)
+        Ok(())
     }
 
-    /// Returns the list of links that currently have at least one pending message to deliver.
-    pub fn pending_links(&self) -> Vec<ChannelLinkKey> {
-        self.pending_deliveries
-            .iter()
-            .filter_map(|(k, v)| if v.is_empty() { None } else { Some(k.clone()) })
-            .collect()
+    /// Number of links that have at least one message to deliver.
+    pub fn pending_link_count(&self) -> usize {
+        self.pending_deliveries.len()
     }
 
     pub fn has_pending_deliveries(&self) -> bool {
-        self.pending_deliveries.values().any(|v| !v.is_empty())
+        !self.pending_deliveries.is_empty()
     }
 
     pub fn has_buffered_message(&self, program_id: usize, channel_name: &str) -> bool {
         self.states
-            .get(&(program_id, channel_name.to_string()))
+            .get(&(program_id, channel_name))
             .is_some_and(|queue| !queue.is_empty())
     }
 
     pub fn has_connection_from(&self, program_id: usize, channel_name: &str) -> bool {
-        self.connections
-            .contains_key(&(program_id, channel_name.to_string()))
+        self.connections.contains_key(&(program_id, channel_name))
     }
 
-    /// Deliver exactly one pending message for a given link.
-    pub fn deliver_one(&mut self, link: ChannelLinkKey) -> Option<DeliveryInfo> {
-        let (from_pid, from_channel, to_pid, to_channel) = link.clone();
-        let msg = {
-            let queue = self.pending_deliveries.get_mut(&link)?;
-            if queue.is_empty() {
-                return None;
-            }
-            queue.remove(0)
-        };
-        self.states
-            .entry((to_pid, to_channel.clone()))
-            .or_insert_with(Vec::new)
-            .push(msg.clone());
+    /// Deliver the oldest message of the link at `index` in the pending links.
+    pub fn deliver(&mut self, index: usize) -> Option<DeliveryInfo<'a>> {
+        let link = *self.pending_deliveries.get_index(index)?.0;
+        let (from_program_id, _, to_program_id, to_channel_name) = link;
 
-        // cleanup empty queues to keep state compact
-        if let Some(queue) = self.pending_deliveries.get(&link) {
-            if queue.is_empty() {
-                self.pending_deliveries.remove(&link);
-            }
+        let pending = Rc::make_mut(&mut self.pending_deliveries);
+        let queue = pending.get_mut(&link)?;
+        let message = queue.remove(0);
+        if queue.is_empty() {
+            pending.remove(&link);
         }
 
+        let buffer =
+            Rc::make_mut(&mut self.states).get_or_default((to_program_id, to_channel_name));
+        buffer.reserve_exact(1);
+        buffer.push(message.clone());
+
         Some(DeliveryInfo {
-            from_program_id: from_pid,
-            from_channel_name: from_channel,
-            to: ReceiverInfo {
-                program_id: to_pid,
-                channel_name: to_channel,
-            },
-            message: msg,
+            from_program_id,
+            to_program_id,
+            to_channel_name,
+            message,
         })
     }
 
-    /**
-     * Look at the values that are currently in the channel, return them if they exist without removing them
-     */
-    pub fn peek(&self, program_id: usize, channel_name: String) -> Option<&Literal> {
-        match self.states.get(&(program_id, channel_name)) {
-            Some(state) => {
-                if let Some(Literal::Tuple(value)) = state.get(0) {
-                    value.get(1) //extracts message content from entire message
-                                 // ((prog_id, clock), content)
-                } else {
-                    None
-                } //should be impossible to have something other than
-                  //a tuple or nothing
-            }
-            None => None,
-        }
+    /// The oldest message of a channel, left in the channel.
+    pub fn peek(&self, program_id: usize, channel_name: &'a str) -> Option<&Literal> {
+        self.states
+            .get(&(program_id, channel_name))?
+            .first()
+            .map(|message| message.payload.as_ref())
     }
 
-    /**
-     * Pop the first values from the channel
-     */
-    pub fn pop(&mut self, program_id: usize, channel_name: String) -> Option<Literal> {
-        match self.states.get_mut(&(program_id, channel_name)) {
-            Some(state) => {
-                let value = state.remove(0);
-                if let Literal::Tuple(msg) = value {
-                    msg.get(1).cloned()
-                } else {
-                    None
-                } //should be impossible to have something other than
-                  //a tuple or nothing
-            }
-            None => None,
+    /// Remove the oldest message of a channel.
+    pub fn pop(&mut self, program_id: usize, channel_name: &'a str) -> Option<Rc<Literal>> {
+        let key = (program_id, channel_name);
+        if self.states.get(&key)?.is_empty() {
+            return None;
         }
+        let queue = Rc::make_mut(&mut self.states).get_mut(&key)?;
+        Some(queue.remove(0).payload)
     }
 
-    /// the state of the object is the state of each channel
-    pub fn state(&self) -> &ChannelsState {
+    /// The input buffer of each channel.
+    pub fn state(&self) -> &ChannelsState<'a> {
         &self.states
+    }
+
+    pub fn pending_deliveries(&self) -> &PendingDeliveriesState<'a> {
+        &self.pending_deliveries
+    }
+
+    pub fn connections(&self) -> &ConnectionsState<'a> {
+        &self.connections
+    }
+
+    pub fn waiting_send(&self) -> &ChannelsState<'a> {
+        &self.waiting_send
     }
 
     pub(super) fn same_execution_state(&self, other: &Self) -> bool {
         fn same_queues<K: Eq>(
-            left: &BTreeMap<K, Vec<Literal>>,
-            right: &BTreeMap<K, Vec<Literal>>,
+            left: &Rc<VecMap<K, Vec<Message>>>,
+            right: &Rc<VecMap<K, Vec<Message>>>,
         ) -> bool {
-            left.len() == right.len()
-                && left
-                    .iter()
-                    .zip(right)
-                    .all(|((left_key, left), (right_key, right))| {
-                        left_key == right_key
-                            && left
-                                .iter()
-                                .map(message_payload)
-                                .eq(right.iter().map(message_payload))
-                    })
+            Rc::ptr_eq(left, right)
+                || (left.len() == right.len()
+                    && left.iter().zip(right.iter()).all(
+                        |((left_key, left), (right_key, right))| {
+                            left_key == right_key
+                                && left
+                                    .iter()
+                                    .map(|m| &m.payload)
+                                    .eq(right.iter().map(|m| &m.payload))
+                        },
+                    ))
         }
 
-        self.connections == other.connections
+        (Rc::ptr_eq(&self.connections, &other.connections) || self.connections == other.connections)
             && same_queues(&self.states, &other.states)
             && same_queues(&self.pending_deliveries, &other.pending_deliveries)
             && same_queues(&self.waiting_send, &other.waiting_send)
     }
 
-    pub(super) fn hash_execution_state<H: Hasher>(&self, state: &mut H) {
-        fn hash_queues<K: Hash, H: Hasher>(queues: &BTreeMap<K, Vec<Literal>>, state: &mut H) {
+    pub(super) fn hash_execution_state<H: std::hash::Hasher>(&self, state: &mut H) {
+        fn hash_queues<K: Hash, H: std::hash::Hasher>(
+            queues: &VecMap<K, Vec<Message>>,
+            state: &mut H,
+        ) {
             queues.len().hash(state);
-            for (key, messages) in queues {
+            for (key, messages) in queues.iter() {
                 key.hash(state);
                 messages.len().hash(state);
                 for message in messages {
-                    message_payload(message).hash(state);
+                    message.payload.hash(state);
                 }
             }
         }
@@ -281,89 +234,16 @@ impl Channels {
         hash_queues(&self.waiting_send, state);
     }
 
-    pub(super) fn broadcast_targets(&self, pid: usize, pattern: &str) -> Vec<String> {
+    pub(super) fn broadcast_targets(&self, pid: usize, pattern: &str) -> Vec<&'a str> {
         self.connections
             .keys()
             .chain(self.waiting_send.keys())
             .filter(|(sender, name)| *sender == pid && name.starts_with(pattern))
-            .map(|(_, name)| name)
+            .map(|(_, name)| *name)
             .collect::<BTreeSet<_>>()
             .into_iter()
-            .cloned()
             .collect()
     }
-
-    pub fn pending_deliveries(&self) -> &PendingDeliveriesState {
-        &self.pending_deliveries
-    }
-
-    pub fn connections(&self) -> &BTreeMap<(usize, String), (usize, String)> {
-        &self.connections
-    }
-
-    pub fn waiting_send(&self) -> &ChannelsState {
-        &self.waiting_send
-    }
-
-    pub fn get_states(&self) -> ChannelsState {
-        return self.states.clone();
-    }
-
-    pub fn get_pending_deliveries(&self) -> PendingDeliveriesState {
-        self.pending_deliveries.clone()
-    }
-
-    pub fn get_connections(&self) -> HashMap<(usize, String), (usize, String)> {
-        self.connections
-            .iter()
-            .map(|(key, value)| (key.clone(), value.clone()))
-            .collect()
-    }
-
-    pub fn get_waiting_send(&self) -> HashMap<(usize, String), Vec<Literal>> {
-        self.waiting_send
-            .iter()
-            .map(|(key, value)| (key.clone(), value.clone()))
-            .collect()
-    }
-}
-
-// Only the payload is visible to instructions. The envelope identifies a
-// particular send in an execution trace.
-fn message_payload(message: &Literal) -> &Literal {
-    let Literal::Tuple(fields) = message else {
-        unreachable!("channel queues contain message envelopes");
-    };
-    &fields[1]
-}
-
-pub fn parse_message_tuple(msg: &Literal) -> Option<(usize, usize, String)> {
-    let (sender_id, sender_clock) = message_trace_id(msg)?;
-    Some((sender_id, sender_clock, message_payload(msg).to_string()))
-}
-
-pub(super) fn message_trace_id(msg: &Literal) -> Option<(usize, usize)> {
-    // Expected format: ((sender_id, sender_clock), content)
-    let Literal::Tuple(msg_tuple) = msg else {
-        return None;
-    };
-    if msg_tuple.len() < 2 {
-        return None;
-    }
-    let Literal::Tuple(sender_info) = msg_tuple.get(0)? else {
-        return None;
-    };
-    if sender_info.len() < 2 {
-        return None;
-    }
-    let Literal::Int(sender_id) = sender_info.get(0)? else {
-        return None;
-    };
-    let Literal::Int(sender_clock) = sender_info.get(1)? else {
-        return None;
-    };
-
-    Some((*sender_id as usize, *sender_clock as usize))
 }
 
 #[cfg(test)]
@@ -372,17 +252,17 @@ mod tests {
 
     #[test]
     fn checker_channel_identity_ignores_trace_ids_but_keeps_fifo_payloads() {
-        use std::collections::hash_map::DefaultHasher;
+        use std::{collections::hash_map::DefaultHasher, hash::Hasher};
 
         let mut left = Channels::new();
         let mut right = Channels::new();
-        left.send(0, "out".into(), Literal::Int(1), 1);
-        left.send(0, "out".into(), Literal::Int(2), 2);
-        left.send(0, "other".into(), Literal::Int(3), 3);
+        left.send(0, "out", Literal::Int(1), 1);
+        left.send(0, "out", Literal::Int(2), 2);
+        left.send(0, "other", Literal::Int(3), 3);
 
-        right.send(0, "other".into(), Literal::Int(3), 4);
-        right.send(0, "out".into(), Literal::Int(1), 5);
-        right.send(0, "out".into(), Literal::Int(2), 6);
+        right.send(0, "other", Literal::Int(3), 4);
+        right.send(0, "out", Literal::Int(1), 5);
+        right.send(0, "out", Literal::Int(2), 6);
 
         let hash = |channels: &Channels| {
             let mut state = DefaultHasher::new();
@@ -393,9 +273,8 @@ mod tests {
         assert!(left.same_execution_state(&right));
         assert_eq!(hash(&left), hash(&right));
 
-        right
-            .waiting_send
-            .get_mut(&(0, "out".into()))
+        Rc::make_mut(&mut right.waiting_send)
+            .get_mut(&(0, "out"))
             .unwrap()
             .swap(0, 1);
         assert!(!left.same_execution_state(&right));
@@ -404,47 +283,49 @@ mod tests {
     #[test]
     fn send_is_not_immediately_visible_until_delivery() {
         let mut channels = Channels::new();
-
-        channels
-            .connect(1, "out".to_string(), 0, "in".to_string())
-            .unwrap();
-
-        let receiver = channels.send(1, "out".to_string(), Literal::Int(42), 1);
-        assert_eq!(receiver.unwrap().program_id, 0);
+        channels.connect(1, "out", 0, "in").unwrap();
+        channels.send(1, "out", Literal::Int(42), 1);
 
         // Not delivered yet
-        assert_eq!(channels.peek(0, "in".to_string()), None);
+        assert_eq!(channels.peek(0, "in"), None);
         assert!(channels.has_pending_deliveries());
 
-        channels
-            .deliver_one((1, "out".to_string(), 0, "in".to_string()))
-            .unwrap();
-        assert_eq!(channels.peek(0, "in".to_string()), Some(&Literal::Int(42)));
+        let delivery = channels.deliver(0).unwrap();
+        assert_eq!(delivery.to_program_id, 0);
+        assert_eq!(channels.peek(0, "in"), Some(&Literal::Int(42)));
+        assert!(!channels.has_pending_deliveries());
+    }
+
+    #[test]
+    fn messages_sent_before_the_connection_are_delivered_in_order() {
+        let mut channels = Channels::new();
+        channels.send(1, "out", Literal::Int(1), 1);
+        channels.send(1, "out", Literal::Int(2), 2);
+        assert!(!channels.has_pending_deliveries());
+
+        channels.connect(1, "out", 0, "in").unwrap();
+        assert!(channels.waiting_send().is_empty());
+        channels.deliver(0).unwrap();
+        channels.deliver(0).unwrap();
+        assert_eq!(channels.pop(0, "in").as_deref(), Some(&Literal::Int(1)));
+        assert_eq!(channels.pop(0, "in").as_deref(), Some(&Literal::Int(2)));
+        assert_eq!(channels.pop(0, "in"), None);
     }
 
     #[test]
     fn delivery_can_interleave_between_senders() {
         let mut channels = Channels::new();
+        channels.connect(1, "out", 0, "in").unwrap();
+        channels.connect(2, "out", 0, "in").unwrap();
+        channels.send(1, "out", Literal::Int(1), 1);
+        channels.send(2, "out", Literal::Int(2), 1);
+        assert_eq!(channels.pending_link_count(), 2);
 
-        channels
-            .connect(1, "out".to_string(), 0, "in".to_string())
-            .unwrap();
-        channels
-            .connect(2, "out".to_string(), 0, "in".to_string())
-            .unwrap();
+        // Deliver the message of process 2 first, then the one of process 1.
+        channels.deliver(1).unwrap();
+        channels.deliver(0).unwrap();
 
-        channels.send(1, "out".to_string(), Literal::Int(1), 1);
-        channels.send(2, "out".to_string(), Literal::Int(2), 1);
-
-        // Choose to deliver sender 2 first, then sender 1.
-        channels
-            .deliver_one((2, "out".to_string(), 0, "in".to_string()))
-            .unwrap();
-        channels
-            .deliver_one((1, "out".to_string(), 0, "in".to_string()))
-            .unwrap();
-
-        assert_eq!(channels.pop(0, "in".to_string()), Some(Literal::Int(2)));
-        assert_eq!(channels.pop(0, "in".to_string()), Some(Literal::Int(1)));
+        assert_eq!(channels.pop(0, "in").as_deref(), Some(&Literal::Int(2)));
+        assert_eq!(channels.pop(0, "in").as_deref(), Some(&Literal::Int(1)));
     }
 }

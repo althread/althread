@@ -149,7 +149,7 @@ impl InstructionBuilder for Node<FnCall> {
 
                 state.program_stack.push(Variable {
                     mutable: true,
-                    name: "".to_string(),
+                    name: String::new(),
                     datatype: func_def.return_type.clone(),
                     depth: state.current_stack_depth,
                     declare_pos: Some(self.pos.clone()),
@@ -157,7 +157,7 @@ impl InstructionBuilder for Node<FnCall> {
 
                 builder.instructions.push(Instruction {
                     control: InstructionType::FnCall {
-                        name: basename.to_string(),
+                        name: basename.clone(),
                         unstack_len,
                         arguments: None,
                     },
@@ -228,7 +228,7 @@ impl InstructionBuilder for Node<FnCall> {
 
                 state.program_stack.push(Variable {
                     mutable: true,
-                    name: "".to_string(),
+                    name: String::new(),
                     datatype: return_type,
                     depth: state.current_stack_depth,
                     declare_pos: Some(self.pos.clone()),
@@ -236,7 +236,7 @@ impl InstructionBuilder for Node<FnCall> {
 
                 builder.instructions.push(Instruction {
                     control: InstructionType::FnCall {
-                        name: basename.to_string(),
+                        name: basename.clone(),
                         unstack_len,
                         arguments: None,
                     },
@@ -326,7 +326,7 @@ impl InstructionBuilder for Node<FnCall> {
 
             state.program_stack.push(Variable {
                 mutable: true,
-                name: "".to_string(),
+                name: String::new(),
                 datatype: ret_type,
                 depth: state.current_stack_depth,
                 declare_pos: Some(self.pos.clone()),

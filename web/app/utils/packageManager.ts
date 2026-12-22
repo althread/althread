@@ -1,13 +1,7 @@
 import type { FileSystemEntry } from "@components/fileexplorer/FileExplorer";
-import * as althreadWasm from "../../pkg/althread_web";
+import { addDependency, createAltToml, parseDependencies } from "./altToml";
 import { findFileByPath } from "./fileSystemUtils";
 import { loadFileContent, saveFileContent } from "./storage";
-
-/** The WASM module, initialized (initialization is idempotent). */
-const loadWasm = async () => {
-	await althreadWasm.default();
-	return althreadWasm;
-};
 
 // Package management for web editor
 export interface PackageInfo {
@@ -74,10 +68,7 @@ export class WebPackageManager {
 		packageName: string,
 		version: string = "0.1.0",
 	): Promise<void> {
-		// Import and initialize the WASM module
-		const wasmModule = await loadWasm();
-
-		const tomlContent = wasmModule.create_alt_toml(packageName, version);
+		const tomlContent = createAltToml(packageName, version);
 
 		// Check if alt.toml already exists
 		const existingFile = findFileByPath(this.fileSystem, "alt.toml");
@@ -134,22 +125,7 @@ export class WebPackageManager {
 		);
 
 		try {
-			// Import and initialize the WASM module
-			const wasmModule = await loadWasm();
-
-			const dependenciesResult =
-				wasmModule.parse_dependencies_from_toml(content);
-
-			// Convert Map to plain object if needed
-			let dependencies: Record<string, string> = {};
-			if (dependenciesResult instanceof Map) {
-				dependencies = Object.fromEntries(dependenciesResult.entries());
-			} else if (
-				typeof dependenciesResult === "object" &&
-				dependenciesResult !== null
-			) {
-				dependencies = dependenciesResult as Record<string, string>;
-			}
+			const dependencies = parseDependencies(content);
 
 			console.log("✓ Parsed dependencies:", dependencies);
 
@@ -168,7 +144,7 @@ export class WebPackageManager {
 					name: packageMatch[1],
 					version: packageMatch[2],
 				},
-				dependencies: dependencies || {},
+				dependencies,
 			};
 		} catch (error) {
 			console.error("❌ Failed to parse alt.toml:", error);
@@ -193,21 +169,7 @@ export class WebPackageManager {
 			const content = loadFileContent("alt.toml");
 			console.log("📄 Current alt.toml content:", content);
 
-			// Import and initialize the WASM module
-			const wasmModule = await loadWasm();
-
-			// The WASM function returns a Result<String, JsValue>, so we need to handle potential errors
-			let updatedContent: string;
-			try {
-				updatedContent = wasmModule.add_dependency_to_toml(
-					content,
-					packageName,
-					version,
-				);
-			} catch (wasmError) {
-				console.error("❌ WASM function failed:", wasmError);
-				throw new Error(`Failed to update alt.toml: ${wasmError}`);
-			}
+			const updatedContent = addDependency(content, packageName, version);
 
 			console.log("📄 Updated alt.toml content:", updatedContent);
 
@@ -595,16 +557,5 @@ version = "${version}"
 		}
 
 		return content;
-	}
-
-	// Validate package name using WASM
-	public async validatePackageName(packageName: string): Promise<boolean> {
-		try {
-			const wasmModule = await loadWasm();
-			return wasmModule.validate_package_name(packageName);
-		} catch (error) {
-			console.error("Failed to validate package name:", error);
-			return false;
-		}
 	}
 }

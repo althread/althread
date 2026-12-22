@@ -1,10 +1,11 @@
+//! The values sent to the editor. `tsify` generates their TypeScript definitions.
+
 use serde::Serialize;
 use std::collections::HashMap;
 use tsify::Tsify;
 use wasm_bindgen::prelude::*;
 
-#[derive(Serialize, Tsify, Clone)]
-#[tsify(into_wasm_abi)]
+#[derive(Serialize, Tsify)]
 pub struct WebPos {
     pub line: usize,
     pub col: usize,
@@ -13,8 +14,7 @@ pub struct WebPos {
     pub file_path: String,
 }
 
-#[derive(Serialize, Tsify, Clone)]
-#[tsify(into_wasm_abi)]
+#[derive(Serialize, Tsify)]
 pub struct RuntimeErrorInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pos: Option<WebPos>,
@@ -23,9 +23,15 @@ pub struct RuntimeErrorInfo {
     pub stack: Vec<WebPos>,
 }
 
-/// Represents a literal value with its type and content
-#[derive(Serialize, Tsify, Clone, Debug)]
-#[tsify(into_wasm_abi)]
+/// A line of a source file.
+#[derive(Serialize, Tsify, Clone, Debug, PartialEq, Eq)]
+pub struct SourceLine {
+    pub file: String,
+    pub line: usize,
+}
+
+/// A literal value with its type and content.
+#[derive(Serialize, Tsify)]
 #[serde(tag = "type", content = "value")]
 pub enum Literal {
     Null,
@@ -38,54 +44,52 @@ pub enum Literal {
     Process(String, usize),
 }
 
-/// Represents a variable in a call frame
-#[derive(Serialize, Tsify, Clone)]
-#[tsify(into_wasm_abi)]
+#[derive(Serialize, Tsify)]
 pub struct VariableInfo {
     pub value: Literal,
     #[serde(rename = "type")]
     pub var_type: String,
 }
 
-/// Represents a call frame in a program's execution stack
-#[derive(Serialize, Tsify, Clone)]
-#[tsify(into_wasm_abi)]
+/// An active function call of a process, or the body of its program.
+#[derive(Serialize, Tsify)]
 pub struct CallFrame {
     pub function: String,
-    pub frame_pointer: usize,
     pub instruction_pointer: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub line: Option<usize>,
+    pub location: Option<SourceLine>,
     #[tsify(type = "Record<string, VariableInfo>")]
     pub variables: HashMap<String, VariableInfo>,
+    /// The raw values of the frame. The names of the variables of a function
+    /// are not known.
+    pub memory: Vec<Literal>,
 }
 
-/// Represents the state of a single program/process
-#[derive(Serialize, Tsify, Clone)]
-#[tsify(into_wasm_abi)]
+/// The state of a process.
+#[derive(Serialize, Tsify)]
 pub struct ProgramState {
     pub pid: usize,
     pub name: String,
     pub instruction_pointer: usize,
     pub memory: Vec<Literal>,
     pub clock: usize,
+    /// The next line to execute.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub line: Option<usize>,
+    pub location: Option<SourceLine>,
+    /// Innermost call first.
     pub frames: Vec<CallFrame>,
 }
 
-/// Represents a channel with its buffered values
-#[derive(Serialize, Tsify, Clone)]
-#[tsify(into_wasm_abi)]
+/// The messages received on a channel and not read yet.
+#[derive(Serialize, Tsify)]
 pub struct ChannelState {
     pub pid: usize,
     pub name: String,
     pub values: Vec<Literal>,
 }
 
-/// Represents a message pending delivery between channels
-#[derive(Serialize, Tsify, Clone)]
-#[tsify(into_wasm_abi)]
+/// The messages sent on a channel and not delivered yet.
+#[derive(Serialize, Tsify)]
 pub struct PendingDelivery {
     pub from_pid: usize,
     pub from_channel: String,
@@ -94,114 +98,120 @@ pub struct PendingDelivery {
     pub values: Vec<Literal>,
 }
 
-/// Represents a message waiting to be sent (unconnected channel)
-#[derive(Serialize, Tsify, Clone)]
-#[tsify(into_wasm_abi)]
+/// The messages sent on a channel that is not connected yet.
+#[derive(Serialize, Tsify)]
 pub struct WaitingSend {
     pub pid: usize,
     pub name: String,
     pub values: Vec<Literal>,
 }
 
-/// Represents a connection between two channels
-#[derive(Serialize, Tsify, Clone)]
-#[tsify(into_wasm_abi)]
-pub struct ChannelConnection {
-    pub from: ChannelEndpoint,
-    pub to: ChannelEndpoint,
-}
-
-#[derive(Serialize, Tsify, Clone)]
-#[tsify(into_wasm_abi)]
-pub struct ChannelEndpoint {
-    pub pid: usize,
-    pub channel: String,
-}
-
-/// Complete VM state snapshot
-#[derive(Serialize, Tsify, Clone)]
-#[tsify(into_wasm_abi)]
+/// A complete snapshot of the program.
+#[derive(Serialize, Tsify)]
 pub struct VMState {
     #[tsify(type = "Record<string, Literal>")]
     pub globals: HashMap<String, Literal>,
     pub channels: Vec<ChannelState>,
     pub pending_deliveries: Vec<PendingDelivery>,
     pub waiting_send: Vec<WaitingSend>,
-    pub channel_connections: Vec<ChannelConnection>,
     pub locals: Vec<ProgramState>,
 }
 
-/// Metadata about a node in the state graph
-#[derive(Serialize, Tsify, Clone)]
-#[tsify(into_wasm_abi)]
-pub struct NodeMetadata {
-    pub level: usize,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub step_index: Option<usize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub successors: Option<Vec<Successor>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub lines: Option<Vec<usize>>,
+#[derive(Serialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum StepKind {
+    /// A process executes instructions.
+    Run,
+    /// A message arrives in the channel of a process.
+    Deliver,
+    /// Nothing can happen anymore: the state repeats forever.
+    Stutter,
 }
 
-/// Represents a transition in the state graph
-#[derive(Serialize, Tsify, Clone)]
-#[tsify(into_wasm_abi)]
-pub struct Successor {
-    pub to_index: usize,
-    pub lines: Vec<usize>,
-    pub instructions: Vec<String>,
-    pub actions: Vec<String>,
+/// What a step does, without its effects.
+#[derive(Serialize, Tsify, Clone, Debug)]
+pub struct StepInfo {
+    pub kind: StepKind,
+    /// The program of the process that runs, or that receives the message.
+    pub process: String,
     pub pid: usize,
-    pub name: String,
-}
-
-/// Unified graph node structure for both run and check modes
-#[derive(Serialize, Tsify, Clone)]
-#[tsify(into_wasm_abi)]
-pub struct GraphNode {
-    pub vm: VMState,
-    pub metadata: NodeMetadata,
-}
-
-/// Information about an executed step in interactive mode
-#[derive(Serialize, Tsify, Clone)]
-#[tsify(into_wasm_abi)]
-pub struct ExecutedStepInfo {
-    pub prog_name: String,
-    pub prog_id: usize,
+    pub lines: Vec<SourceLine>,
     pub instructions: Vec<String>,
 }
 
-/// A message flow event for visualization
-#[derive(Serialize, Tsify, Clone)]
-#[tsify(into_wasm_abi)]
+#[derive(Serialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageEventKind {
+    Send,
+    Receive,
+}
+
+/// A message leaves or arrives. The two events have the same sender and number.
+#[derive(Serialize, Tsify, Debug)]
 pub struct MessageFlowEvent {
+    pub kind: MessageEventKind,
     pub sender: usize,
-    pub receiver: usize,
-    pub evt_type: u8,
+    /// None if the channel is not connected yet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receiver: Option<usize>,
+    pub channel: String,
     pub message: String,
     pub number: usize,
-    pub actor_prog_name: String,
-    pub vm_state: VMState,
-    pub lines: Vec<usize>,
+    /// The program of the process where the event happens.
+    pub process: String,
+    /// The number of steps executed once the event happened.
+    pub step: usize,
+    pub lines: Vec<SourceLine>,
 }
 
-/// Result from running a program
+/// A step of an execution, with its effects and the state it leads to.
 #[derive(Serialize, Tsify)]
-#[tsify(into_wasm_abi)]
-pub struct RunResult {
-    pub debug: String,
-    pub stdout: Vec<String>,
-    pub message_flow_events: Vec<MessageFlowEvent>,
-    pub nodes: Vec<GraphNode>,
-    pub step_lines: Vec<Vec<usize>>,
-    pub max_steps_reached: bool,
+pub struct TraceStep {
+    #[serde(flatten)]
+    pub info: StepInfo,
+    pub output: Vec<String>,
+    pub messages: Vec<MessageFlowEvent>,
+    pub state: VMState,
+}
+
+/// A linear execution: a random run, a counterexample or a step-by-step session.
+#[derive(Serialize, Tsify)]
+pub struct Trace {
+    pub initial: VMState,
+    pub steps: Vec<TraceStep>,
+}
+
+/// A process that waits for something that cannot happen anymore.
+#[derive(Serialize, Tsify)]
+pub struct BlockedProcess {
+    pub pid: usize,
+    pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub runtime_error: Option<RuntimeErrorInfo>,
+    pub location: Option<SourceLine>,
+    pub waiting_for: Vec<String>,
+}
+
+#[derive(Serialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RunOutcome {
+    Finished,
+    Deadlock,
+    Error,
+    StepLimit,
 }
 
 #[derive(Serialize, Tsify)]
+pub struct RunResult {
+    /// The files of the program: the main one and the imported ones.
+    pub files: Vec<String>,
+    pub outcome: RunOutcome,
+    pub trace: Trace,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<RuntimeErrorInfo>,
+    pub blocked: Vec<BlockedProcess>,
+}
+
+#[derive(Serialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum CheckVerdict {
     Verified,
@@ -209,55 +219,99 @@ pub enum CheckVerdict {
     Inconclusive,
 }
 
-/// Result from checking a program
-#[derive(Serialize, Tsify)]
-#[tsify(into_wasm_abi)]
-pub struct CheckResult {
-    pub verdict: CheckVerdict,
-    pub state_count: usize,
-    pub violation_path: Vec<usize>,
-    pub path: Vec<GraphNode>,
-    pub path_stdout: Vec<String>,
-    pub path_debug: String,
-    pub path_message_flow_events: Vec<MessageFlowEvent>,
-    pub nodes: Vec<GraphNode>,
-    pub exhaustive: bool,
-    /// First transition in the repeating part of an LTL counterexample.
-    pub violation_cycle_start: Option<usize>,
+#[derive(Serialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PropertyKind {
+    Deadlock,
+    Invariant,
+    Ltl,
 }
 
-/// Result from an interactive step execution
+#[derive(Serialize, Tsify, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PropertyStatus {
+    Holds,
+    Violated,
+    /// The exploration stopped before a conclusion.
+    Unknown,
+}
+
 #[derive(Serialize, Tsify)]
-#[tsify(into_wasm_abi)]
-pub struct InteractiveStepResult {
-    pub executed_step: ExecutedStepInfo,
-    pub output: Vec<String>,
-    pub debug: String,
-    pub new_state: VMState,
-    pub message_flow_events: Vec<MessageFlowEvent>,
-    pub state_display: Vec<String>,
-    pub lines: Vec<usize>,
-    pub next_states: Vec<NextStateOption>,
+pub struct CheckedProperty {
+    pub kind: PropertyKind,
+    pub text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub deadlock: Option<RuntimeErrorInfo>,
+    pub location: Option<SourceLine>,
+    pub status: PropertyStatus,
 }
 
-/// Interactive session state information
+/// A transition of the state graph.
 #[derive(Serialize, Tsify)]
-#[tsify(into_wasm_abi)]
-pub struct InteractiveSessionState {
-    pub next_states: Vec<NextStateOption>,
-    pub current_state: VMState,
-    pub state_display: Vec<String>,
-    pub output: Vec<String>,
+pub struct Successor {
+    pub to: usize,
+    #[serde(flatten)]
+    pub info: StepInfo,
 }
 
-/// Option for next state in interactive mode
-#[derive(Serialize, Tsify, Clone)]
-#[tsify(into_wasm_abi)]
-pub struct NextStateOption {
-    pub prog_name: String,
-    pub prog_id: usize,
-    pub instructions: Vec<String>,
-    pub lines: Vec<usize>,
+/// A state of the state graph with its outgoing transitions.
+#[derive(Serialize, Tsify)]
+pub struct GraphNode {
+    pub id: usize,
+    pub level: usize,
+    /// Some processes did not end, but none can run.
+    pub deadlock: bool,
+    /// Every transition is known: the exploration did not stop here.
+    pub expanded: bool,
+    pub successors: Vec<Successor>,
+    pub state: VMState,
+}
+
+#[derive(Serialize, Tsify)]
+pub struct CheckResult {
+    /// The files of the program: the main one and the imported ones.
+    pub files: Vec<String>,
+    pub verdict: CheckVerdict,
+    pub properties: Vec<CheckedProperty>,
+    pub state_count: usize,
+    pub depth: usize,
+    pub exhaustive: bool,
+    /// Index in `properties` of the property that `trace` violates.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub violated_property: Option<usize>,
+    /// The counterexample.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trace: Option<Trace>,
+    /// The states of the graph visited by the counterexample.
+    pub path: Vec<usize>,
+    /// Index of the first step that repeats forever in the counterexample.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cycle_start: Option<usize>,
+    pub blocked: Vec<BlockedProcess>,
+    /// The states to display first. The others are available on demand.
+    pub nodes: Vec<GraphNode>,
+}
+
+/// What can happen next in a step-by-step execution.
+#[derive(Serialize, Tsify)]
+pub struct StepStatus {
+    pub choices: Vec<StepInfo>,
+    /// Not empty if the execution is in a deadlock.
+    pub blocked: Vec<BlockedProcess>,
+    /// The state is invalid, or a process cannot execute its next instruction.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<RuntimeErrorInfo>,
+}
+
+#[derive(Serialize, Tsify)]
+pub struct StepSessionStart {
+    /// The files of the program: the main one and the imported ones.
+    pub files: Vec<String>,
+    pub initial: VMState,
+    pub status: StepStatus,
+}
+
+#[derive(Serialize, Tsify)]
+pub struct StepSessionUpdate {
+    pub step: TraceStep,
+    pub status: StepStatus,
 }

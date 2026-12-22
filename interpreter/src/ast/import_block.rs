@@ -27,12 +27,14 @@ pub struct ImportPath {
 }
 
 impl ImportPath {
-    pub fn to_string(&self) -> String {
-        self.segments.join("/")
-    }
-
     pub fn last_segment(&self) -> &str {
-        self.segments.last().map(|s| s.as_str()).unwrap_or("")
+        self.segments.last().map_or("", String::as_str)
+    }
+}
+
+impl fmt::Display for ImportPath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.segments.join("/"))
     }
 }
 
@@ -95,14 +97,9 @@ impl AstDisplay for ImportBlock {
 impl AstDisplay for ImportItem {
     fn ast_fmt(&self, f: &mut fmt::Formatter, prefix: &Prefix) -> fmt::Result {
         if let Some(alias) = &self.alias {
-            writeln!(
-                f,
-                "{prefix}import {} as {}",
-                self.path.to_string(),
-                alias.value.value
-            )?;
+            writeln!(f, "{prefix}import {} as {}", self.path, alias.value.value)?;
         } else {
-            writeln!(f, "{prefix}import {}", self.path.to_string())?;
+            writeln!(f, "{prefix}import {}", self.path)?;
         }
         Ok(())
     }

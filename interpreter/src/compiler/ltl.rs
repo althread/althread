@@ -1,3 +1,4 @@
+use crate::ast::node::Node;
 use crate::ast::statement::{
     expression::{Expression, LocalExpressionNode},
     waiting_case::WaitDependency,
@@ -9,12 +10,12 @@ use crate::compiler::{CompilerState, Variable};
 use crate::error::{AlthreadError, AlthreadResult, ErrorType};
 
 pub fn compile_ltl_formulas(
-    formulas: &Vec<LtlExpression>,
+    formulas: &[Node<LtlExpression>],
     state: &CompilerState,
 ) -> AlthreadResult<Vec<CompiledLtlExpression>> {
     let mut compiled_formulas = Vec::new();
     for formula in formulas {
-        compiled_formulas.push(compile_ltl_node(formula, state, &mut Vec::new())?);
+        compiled_formulas.push(compile_ltl_node(&formula.value, state, &mut Vec::new())?);
     }
     Ok(compiled_formulas)
 }

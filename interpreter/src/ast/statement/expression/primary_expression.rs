@@ -257,7 +257,7 @@ impl LocalLiteralNode {
 impl LocalVarNode {
     pub fn from_identifier(
         ident: &Node<Identifier>,
-        program_stack: &Vec<Variable>,
+        program_stack: &[Variable],
     ) -> AlthreadResult<Self> {
         let index = program_stack
             .iter()
@@ -277,7 +277,7 @@ impl AstDisplay for PrimaryExpression {
         match self {
             Self::Literal(node) => node.ast_fmt(f, prefix),
             PrimaryExpression::Identifier(value) => {
-                return writeln!(
+                writeln!(
                     f,
                     "{prefix}ident: {}",
                     value
@@ -287,7 +287,7 @@ impl AstDisplay for PrimaryExpression {
                         .map(|p| p.value.value.as_str())
                         .collect::<Vec<_>>()
                         .join(".")
-                );
+                )
             }
             PrimaryExpression::Expression(node) => node.ast_fmt(f, prefix),
             PrimaryExpression::Reaches(proc_ident, index_expr, label_ident) => {

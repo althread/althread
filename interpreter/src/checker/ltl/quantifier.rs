@@ -1,10 +1,7 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, rc::Rc};
 
 use crate::{
-    ast::{
-        statement::expression::LocalExpressionNode,
-        token::{datatype::DataType, literal::Literal},
-    },
+    ast::{statement::expression::LocalExpressionNode, token::literal::Literal},
     checker::ltl::{
         automaton::BuchiAutomaton, compiled::CompiledLtlExpression, monitor::MonitoringState,
     },
@@ -60,7 +57,7 @@ pub(crate) fn eval_quantifier_domain(
         })?;
 
     match list_value {
-        Literal::List(_, elems) => Ok(elems),
+        Literal::List(_, elems) => Ok(Rc::unwrap_or_clone(elems)),
         _ => Ok(Vec::new()),
     }
 }
@@ -122,7 +119,7 @@ pub fn initialize_monitoring(
                 })?;
 
             let elements = match list_value {
-                Literal::List(_, elems) => elems,
+                Literal::List(_, elems) => Rc::unwrap_or_clone(elems),
                 _ => {
                     return Err(AlthreadError::new(
                         ErrorType::ExpressionError,
@@ -165,16 +162,7 @@ fn prepare_list_memory(read_variables: &[String], vm: &VM) -> AlthreadResult<cra
 
     for var_name in read_variables {
         if let Some(proc_name) = var_name.strip_prefix("$.procs.") {
-            let values = vm
-                .running_programs
-                .iter()
-                .filter(|p| p.name == proc_name)
-                .map(|p| Literal::Process(p.name.clone(), p.id))
-                .collect::<Vec<_>>();
-            memory.push(Literal::List(
-                DataType::Process(proc_name.to_string()),
-                values,
-            ));
+            memory.push(vm.processes_named(proc_name));
         } else if let Some(value) = vm.globals.get(var_name) {
             memory.push(value.clone());
         } else {
@@ -213,7 +201,7 @@ pub fn update_monitors_for_new_processes(
                 })?;
 
             let next_elements = match list_value {
-                Literal::List(_, elems) => elems,
+                Literal::List(_, elems) => Rc::unwrap_or_clone(elems),
                 _ => continue,
             };
 
@@ -231,7 +219,7 @@ pub fn update_monitors_for_new_processes(
                 })?;
 
             let current_elements = match list_value_current {
-                Literal::List(_, elems) => elems,
+                Literal::List(_, elems) => Rc::unwrap_or_clone(elems),
                 _ => vec![],
             };
 

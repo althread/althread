@@ -1,0 +1,73 @@
+.split-button {
+	display: flex;
+}
+
+.split-button > .vscode-button {
+	border-top-right-radius: 0;
+	border-bottom-right-radius: 0;
+}
+
+.check-options-anchor {
+	position: relative;
+}
+
+.check-options-button {
+	width: 24px;
+	padding: 0;
+	justify-content: center;
+	border-left: none;
+	border-top-left-radius: 0;
+	border-bottom-left-radius: 0;
+}
+
+.check-options {
+	position: absolute;
+	top: calc(100% + 6px);
+	right: 0;
+	z-index: 1100;
+	width: 300px;
+	box-sizing: border-box;
+	margin: 0;
+	padding: 6px 14px;
+	border: 1px solid var(--app-border-strong);
+	border-radius: var(--app-radius-lg);
+	background: var(--app-surface-elevated);
+	box-shadow: 0 8px 24px var(--app-shadow-lg);
+	font-size: 13px;
+	color: var(--app-text);
+}
+
+.check-option {
+	display: flex;
+	align-items: flex-start;
+	justify-content: space-between;
+	gap: 10px;
+	padding: 8px 0;
+	cursor: pointer;
+}
+
+.check-option > span {
+	flex: 1;
+}
+
+.check-option input {
+	margin: 2px 0 0;
+	accent-color: var(--ifm-color-primary);
+}
+
+.check-option small {
+	display: block;
+	margin-top: 2px;
+	font-size: 12px;
+	line-height: 1.4;
+	color: var(--app-text-soft);
+}
+
+.check-option select {
+	padding: 4px 6px;
+	border: 1px solid var(--app-input-border);
+	border-radius: var(--app-radius-sm);
+	background: var(--app-input-bg);
+	font: inherit;
+	color: var(--app-text);
+}

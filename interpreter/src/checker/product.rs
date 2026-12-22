@@ -14,6 +14,10 @@ use super::{
 };
 use crate::{ast::token::literal::Literal, error::AlthreadResult};
 
+/// A violating path and, for an infinite execution, the index of the first edge
+/// of its cycle.
+pub(super) type Counterexample<'a> = (Vec<StateLink<'a>>, Option<usize>);
+
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct ProductState {
     vm: StateId,
@@ -210,6 +214,22 @@ impl ProductGraph {
         path
     }
 
+    /// The path from an initial state to `node`, through its predecessors.
+    fn prefix<'a>(
+        &self,
+        node: usize,
+        vm_graph: &StateGraph<'a>,
+    ) -> AlthreadResult<Vec<StateLink<'a>>> {
+        let mut path = Vec::new();
+        let mut current = node;
+        while let Some((previous, edge)) = self.nodes[current].predecessor {
+            path.push(self.state_link(previous, edge, vm_graph)?);
+            current = previous;
+        }
+        path.reverse();
+        Ok(path)
+    }
+
     fn witness<'a>(
         &self,
         component: &[usize],
@@ -217,13 +237,7 @@ impl ProductGraph {
         vm_graph: &StateGraph<'a>,
     ) -> AlthreadResult<(Vec<StateLink<'a>>, usize)> {
         let start = targets[0];
-        let mut prefix = Vec::new();
-        let mut current = start;
-        while let Some((previous, edge)) = self.nodes[current].predecessor {
-            prefix.push(self.state_link(previous, edge, vm_graph)?);
-            current = previous;
-        }
-        prefix.reverse();
+        let mut prefix = self.prefix(start, vm_graph)?;
         let cycle_start = prefix.len();
 
         let mut in_component = vec![false; self.nodes.len()];
@@ -231,7 +245,7 @@ impl ProductGraph {
             in_component[node] = true;
         }
         let mut cycle = Vec::new();
-        current = start;
+        let mut current = start;
         for &target in targets.iter().skip(1).chain(std::iter::once(&start)) {
             cycle.extend(self.route(current, target, &in_component));
             current = target;
@@ -254,11 +268,16 @@ impl ProductGraph {
     }
 }
 
+/// Look for an execution that violates `formula`.
+///
+/// A finite path is returned when the violation is certain whatever happens
+/// next, as for `always` formulas. This also works on a partial graph, where the
+/// rest of the execution is not known. Otherwise the path ends with a cycle.
 pub(super) fn check_formula<'a>(
     vm_graph: &StateGraph<'a>,
     formula: &CompiledLtlExpression,
     automaton: &BuchiAutomaton,
-) -> AlthreadResult<Option<(Vec<StateLink<'a>>, usize)>> {
+) -> AlthreadResult<Option<Counterexample<'a>>> {
     let formulas = std::slice::from_ref(formula);
     let automatons = std::slice::from_ref(automaton);
     let initial = quantifier::initialize_monitoring(
@@ -284,18 +303,32 @@ pub(super) fn check_formula<'a>(
     let quantifier_is_process_only = top_quantifier
         .as_ref()
         .is_some_and(quantifier::TopLevelQuantifier::is_process_only);
-    let mut domain_cache: Vec<Option<Vec<Literal>>> = if top_quantifier.is_some()
-        && !quantifier_is_constant
-    {
-        vec![None; vm_graph.nodes.len()]
-    } else {
-        Vec::new()
-    };
+    let mut domain_cache: Vec<Option<Vec<Literal>>> =
+        if top_quantifier.is_some() && !quantifier_is_constant {
+            vec![None; vm_graph.nodes.len()]
+        } else {
+            Vec::new()
+        };
     let mut pred_cache = PredicateCache::new(vm_graph.nodes.len(), automaton.states.len());
+
+    // For an existential formula, every instance must fail, including the ones
+    // that do not exist yet: no finite path is enough.
+    let existential = matches!(formula, CompiledLtlExpression::Exists { .. });
 
     // Newly interned nodes are appended once, so a cursor is also a BFS queue.
     let mut cursor = 0;
     while cursor < product.nodes.len() {
+        let violation_is_certain = !existential
+            && product.nodes[cursor].state.monitors.monitors_per_formula[0]
+                .iter()
+                .any(|monitor| automaton.accepts_every_continuation(monitor.current_state_id));
+        if violation_is_certain {
+            let mut path = product.prefix(cursor, vm_graph)?;
+            if path.is_empty() {
+                path.push(StateLink::initial_marker(vm_graph.initial_state, vec![]));
+            }
+            return Ok(Some((path, None)));
+        }
         let current_vm_id = product.nodes[cursor].state.vm;
         let current_monitors = product.nodes[cursor].state.monitors.clone();
         let vm_node = &vm_graph.nodes[current_vm_id];
@@ -337,7 +370,11 @@ pub(super) fn check_formula<'a>(
                     .filter(|elem| !cur_elems.contains(elem))
                     .cloned()
                     .collect();
-                if diff.is_empty() { None } else { Some(diff) }
+                if diff.is_empty() {
+                    None
+                } else {
+                    Some(diff)
+                }
             } else {
                 None
             };
@@ -408,12 +445,9 @@ pub(super) fn check_formula<'a>(
                 .iter()
                 .any(|edge| edge.to == root);
         if cyclic {
-            if let Some(targets) = product.acceptance_targets(
-                &component,
-                automaton,
-                matches!(formula, CompiledLtlExpression::Exists { .. }),
-            ) {
-                return Ok(Some(product.witness(&component, &targets, vm_graph)?));
+            if let Some(targets) = product.acceptance_targets(&component, automaton, existential) {
+                let (path, cycle_start) = product.witness(&component, &targets, vm_graph)?;
+                return Ok(Some((path, Some(cycle_start))));
             }
         }
     }

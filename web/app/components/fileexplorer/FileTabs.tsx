@@ -80,7 +80,8 @@ const FileTabs = (props: FileTabsProps) => {
 							<button
 								type="button"
 								class="tab-close-button"
-								title="Close"
+								title={`Close ${file.name}`}
+								aria-label={`Close ${file.name}`}
 								onClick={(e) => {
 									e.stopPropagation();
 									props.onTabClose(file);

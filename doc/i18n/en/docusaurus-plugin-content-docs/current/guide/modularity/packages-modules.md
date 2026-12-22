@@ -27,9 +27,9 @@ The `mod.alt` file imports and re-exports the module's components:
 ```althread
 // math/mod.alt
 import {
-    integers,
-    floats,
-    constants
+    integers;
+    floats;
+    constants;
 }
 
 // Re-export specific functions or use them directly
@@ -43,7 +43,7 @@ Instead of importing individual files, you can import the entire module by its d
 ```althread
 // main.alt
 import {
-    math  // Imports math/mod.alt and its contents
+    math;  // Imports math/mod.alt and its contents
 }
 
 main {
@@ -113,8 +113,8 @@ You can import from remote packages using their full path or specific modules:
 
 ```althread
 import {
-    github.com/lucianmocan/math-alt/algebra/integers,  // Specific file
-    github.com/lucianmocan/math-alt/algebra            // Module (if it has mod.alt)
+    github.com/lucianmocan/math-alt/algebra/integers;  // Specific file
+    github.com/lucianmocan/math-alt/algebra;  // Module (if it has mod.alt)
 }
 
 main {
@@ -154,15 +154,15 @@ In Althread, the namespace identifier is the last segment of the import path:
 ```althread
 // Instead of importing many individual files
 import {
-    utils/math/integers,
-    utils/math/floats,
-    utils/math/constants,
-    utils/math/geometry
+    utils/math/integers;
+    utils/math/floats;
+    utils/math/constants;
+    utils/math/geometry;
 }
 
 // Import the entire math module
 import {
-    utils/math
+    utils/math;
 }
 ```
 
@@ -210,8 +210,8 @@ althread-cli install
 ```althread
 // main.alt
 import {
-    github.com/lucianmocan/math-alt/algebra,
-    github.com/lucianmocan/math-alt/geometry as geo
+    github.com/lucianmocan/math-alt/algebra;
+    github.com/lucianmocan/math-alt/geometry as geo;
 }
 
 main {

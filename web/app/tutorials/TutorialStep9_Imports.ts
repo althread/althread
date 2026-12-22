@@ -12,9 +12,9 @@ As your Althread projects grow, you'll want to organize code into multiple files
 
 \`\`\`althread
 import {
-    math,
-    cool/fib,
-    display
+    math;
+    cool/fib;
+    display;
 }
 \`\`\`
 

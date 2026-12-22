@@ -14,8 +14,7 @@ use crate::{
         },
         token::{
             condition_keyword::ConditionKeyword, datatype::DataType, identifier::Identifier,
-            literal::Literal,
-            tuple_identifier::Lvalue,
+            literal::Literal, tuple_identifier::Lvalue,
         },
         Ast,
     },
@@ -43,7 +42,7 @@ impl Ast {
             && self
                 .global_block
                 .as_ref()
-                .map_or(true, |block| block.value.children.is_empty())
+                .is_none_or(|block| block.value.children.is_empty())
             && self.function_blocks.is_empty()
             && self.import_block.is_none()
             && self.condition_blocks.is_empty()
@@ -63,7 +62,7 @@ impl Ast {
 
     pub fn check_privacy_violations(&self, state: &CompilerState) -> AlthreadResult<()> {
         // check function and program calls inside programs
-        for (prog_name, prog_code) in state.programs_code().iter() {
+        for (prog_name, prog_code) in state.programs_code() {
             let caller_module = Ast::module_prefix(prog_name);
 
             for instruction in &prog_code.instructions {
@@ -109,7 +108,7 @@ impl Ast {
             }
         }
 
-        for (func_name, func_def) in state.user_functions().iter() {
+        for (func_name, func_def) in state.user_functions() {
             let caller_module = Ast::module_prefix(func_name);
 
             for instruction in &func_def.body {
@@ -306,7 +305,7 @@ impl Ast {
                     evaluated.push(literal);
                 }
 
-                Ok(Literal::List(element_type, evaluated))
+                Ok(Literal::list(element_type, evaluated))
             }
         }
     }
@@ -349,7 +348,10 @@ impl Ast {
 
         match (literal, datatype) {
             (Literal::List(_, elements), DataType::List(element_type)) if elements.is_empty() => {
-                Ok(Literal::List((**element_type).clone(), elements))
+                Ok(Literal::List(
+                    element_type.as_ref().clone().into(),
+                    elements,
+                ))
             }
             (literal, _) => Ok(literal),
         }
@@ -368,7 +370,7 @@ impl Ast {
             current_file_path,
             filesystem,
             context,
-            &"".to_string(),
+            "",
             Vec::new(),
             input_map,
         )
@@ -417,7 +419,7 @@ impl Ast {
 
             module_resolver.resolve_imports(&import_block.value, &mut import_stack, input_map)?;
 
-            for (name, _) in module_resolver.resolved_modules.iter() {
+            for name in module_resolver.resolved_modules.keys() {
                 next_level_module_names.push(name.clone());
             }
 
@@ -487,7 +489,7 @@ impl Ast {
         state.current_stack_depth = 1;
         state.is_shared = true;
         if let Some(global) = self.global_block.as_ref() {
-            for node in global.value.children.iter() {
+            for node in &global.value.children {
                 match &node.value {
                     Statement::Declaration(decl) => {
                         let available_globals = state.global_memory().clone();
@@ -495,10 +497,11 @@ impl Ast {
 
                         node.compile(&mut state)?;
                         match &decl.value.identifier {
-                            Lvalue::Identifier(node) =>{
+                            Lvalue::Identifier(node) => {
                                 let var_name = &node.value.value;
                                 // Use context instead of local global_table
-                                let last_program_stack = state.program_stack.last().unwrap().clone();
+                                let last_program_stack =
+                                    state.program_stack.last().unwrap().clone();
                                 let literal = Self::evaluate_shared_initializer(
                                     decl.value.value.as_ref(),
                                     &last_program_stack.datatype,
@@ -509,25 +512,22 @@ impl Ast {
                                 state
                                     .global_table_mut()
                                     .insert(var_name.clone(), last_program_stack);
-                                state
-                                    .global_memory_mut()
-                                    .insert(var_name.clone(), literal);
-                            },
-                            Lvalue::TupleIdentifier(node) => 
-                            {
+                                state.global_memory_mut().insert(var_name.clone(), literal);
+                            }
+                            Lvalue::TupleIdentifier(node) => {
                                 return Err(AlthreadError::new(
                                     ErrorType::InstructionNotAllowed,
                                     Some(node.pos.clone()),
                                     "The 'shared' block cannot contains declarations by a tuple destruction".to_string(),
                                 ));
-                            },
+                            }
                             Lvalue::NullIdentifier(node) => {
                                 return Err(AlthreadError::new(
                                     ErrorType::InstructionNotAllowed,
                                     Some(node.pos.clone()),
                                     "The 'shared' block cannot contains a null identifier '_' destruction".to_string(),
                                 ));
-                            },
+                            }
                         }
                     }
                     _ => {
@@ -584,9 +584,7 @@ impl Ast {
                 is_private: *is_private,
             };
 
-            if let Err(e) = Ast::check_function_returns(&func_name, func_block, return_datatype) {
-                return Err(e);
-            }
+            Ast::check_function_returns(func_name, func_block, return_datatype)?;
 
             state
                 .user_functions_mut()
@@ -617,9 +615,7 @@ impl Ast {
 
         // With globals, imported symbols, stdlib interfaces, function signatures, and program
         // arguments all registered, prescan can infer process-typed expressions reliably.
-        if let Err(e) = self.prescan_channel_declarations(&mut state, module_prefix) {
-            return Err(e);
-        }
+        self.prescan_channel_declarations(&mut state, module_prefix)?;
 
         // Compile all the programs
         state.is_shared = false;
@@ -658,7 +654,7 @@ impl Ast {
         }
 
         // check if all the channels used have been declared
-        for (channel_name, (_, pos)) in state.undefined_channels().iter() {
+        if let Some((channel_name, (_, pos))) = state.undefined_channels().iter().next() {
             return Err(AlthreadError::new(
                 ErrorType::UndefinedChannel,
                 Some(pos.clone()),
@@ -709,10 +705,10 @@ impl Ast {
         }
 
         state.in_condition_block = true;
-        for (name, condition_block) in self.condition_blocks.iter() {
+        for (name, condition_block) in &self.condition_blocks {
             match name {
                 ConditionKeyword::Always => {
-                    for condition in condition_block.value.children.iter() {
+                    for condition in &condition_block.value.children {
                         let compiled = condition.compile(&mut state)?.instructions;
                         if compiled.len() == 1 {
                             return Err(AlthreadError::new(
@@ -732,7 +728,7 @@ impl Ast {
                         {
                             if let InstructionType::Expression(exp) = &compiled[1].control {
                                 state.always_conditions_mut().push((
-                                    variables.iter().map(|s| s.clone()).collect(),
+                                    variables.iter().cloned().collect(),
                                     variables.clone(),
                                     exp.clone(),
                                     condition.pos.clone(),
@@ -760,7 +756,7 @@ impl Ast {
         }
         state.in_condition_block = false;
 
-        for check_block in self.check_blocks.iter() {
+        for check_block in &self.check_blocks {
             for formula in &check_block.value.formulas {
                 state.ltl_formulas_mut().push(formula.clone());
             }
@@ -801,15 +797,11 @@ impl Ast {
             if *return_datatype == DataType::Void {
                 let mut has_return = false;
                 // check if it has a return instruction as the last instruction
-                match compiled_body.instructions.last() {
-                    Some(last_instruction) => {
-                        if let InstructionType::Return { has_value: false } =
-                            &last_instruction.control
-                        {
-                            has_return = true;
-                        }
+                if let Some(last_instruction) = compiled_body.instructions.last() {
+                    if let InstructionType::Return { has_value: false } = &last_instruction.control
+                    {
+                        has_return = true;
                     }
-                    None => {}
                 }
                 // if it does not have a return instruction, add one
                 if !has_return {
@@ -916,11 +908,10 @@ impl Ast {
                         *identifier = self.build_qualified_name(identifier, module_prefix);
                     }
                     InstructionType::MethodCall {
-                        global_receiver, ..
+                        global_receiver: Some(identifier),
+                        ..
                     } => {
-                        if let Some(identifier) = global_receiver {
-                            *identifier = self.build_qualified_name(identifier, module_prefix);
-                        }
+                        *identifier = self.build_qualified_name(identifier, module_prefix);
                     }
                     InstructionType::RunCall {
                         name: call_name, ..
@@ -1032,7 +1023,7 @@ impl Ast {
         // Collect conditions into a temporary vector to avoid borrow conflicts
         let always_conditions: Vec<_> = state.always_conditions().clone();
         let mut new_always_conditions = Vec::new();
-        for condition in always_conditions.iter() {
+        for condition in &always_conditions {
             // skip if any dependency starts with any same-level module name
             if same_level_module_names.iter().any(|mod_name| {
                 condition
@@ -1108,7 +1099,7 @@ impl Ast {
 
             let qualified_prog_name = self.build_qualified_name(&prog_name, module_prefix);
 
-            if !(qualified_prog_name == prog_name) {
+            if qualified_prog_name != prog_name {
                 log::debug!(
                     "[{}] Importing program '{}'",
                     module_prefix,
@@ -1167,11 +1158,10 @@ impl Ast {
                         *identifier = self.build_qualified_name(identifier, module_prefix);
                     }
                     InstructionType::MethodCall {
-                        global_receiver, ..
+                        global_receiver: Some(identifier),
+                        ..
                     } => {
-                        if let Some(identifier) = global_receiver {
-                            *identifier = self.build_qualified_name(identifier, module_prefix);
-                        }
+                        *identifier = self.build_qualified_name(identifier, module_prefix);
                     }
                     InstructionType::RunCall {
                         name: call_name, ..

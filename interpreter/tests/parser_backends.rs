@@ -32,7 +32,7 @@ shared {
 
 #[test]
 fn parse_ast_builds_import_block_directly() {
-    let source = r#"
+    let source = r"
 import {
     std/io;
     math/vector as Vec;
@@ -40,7 +40,7 @@ import {
 
 main {
 }
-"#;
+";
 
     let ast = parse_ast(source, "").unwrap();
     let import_block = ast.import_block.expect("import block should be present");
@@ -64,38 +64,63 @@ main {
 }
 
 #[test]
+fn import_paths_accept_the_names_of_remote_packages() {
+    let source = r"
+import {
+    github.com/some-user/list-2/loop;
+    gitlab.com/group.v1/my-lib-1.2/file as file;
+}
+
+main {
+}
+";
+
+    let ast = parse_ast(source, "").unwrap();
+    let imports = &ast.import_block.expect("import block").value.imports;
+
+    assert_eq!(
+        imports[0].value.path.segments,
+        vec!["github.com", "some-user", "list-2", "loop"]
+    );
+    assert_eq!(
+        imports[1].value.path.segments,
+        vec!["gitlab.com", "group.v1", "my-lib-1.2", "file"]
+    );
+
+    assert!(parse_ast("import { my - lib; } main { }", "").is_err());
+}
+
+#[test]
 fn combinator_parser_exposes_shared_ast_shape() {
-    let source = r#"
+    let source = r"
 shared {
     let Count: int = 1;
 }
-"#;
+";
 
     let ast = chumsky_combinator::parse_program(source, "").unwrap();
     let shared = ast.global_block.expect("shared block should be present");
 
     assert_eq!(shared.value.children.len(), 1);
     match &shared.value.children[0].value {
-        Statement::Declaration(node) => {
-            match &node.value.identifier {
-                althread::ast::token::tuple_identifier::Lvalue::Identifier(identifier) => {
-                    assert_eq!(identifier.value.value, "Count");
-                }
-                other => panic!("expected simple identifier, got {other:?}"),
+        Statement::Declaration(node) => match &node.value.identifier {
+            althread::ast::token::tuple_identifier::Lvalue::Identifier(identifier) => {
+                assert_eq!(identifier.value.value, "Count");
             }
-        }
+            other => panic!("expected simple identifier, got {other:?}"),
+        },
         other => panic!("expected declaration, got {other:?}"),
     }
 }
 
 #[test]
 fn parse_ast_builds_main_block_directly() {
-    let source = r#"
+    let source = r"
 main {
     let x = 1 + 2;
     print(x);
 }
-"#;
+";
 
     let ast = parse_ast(source, "").unwrap();
     let (_, main_block, _) = ast
@@ -116,11 +141,11 @@ main {
 
 #[test]
 fn parse_ast_builds_program_blocks_with_args() {
-    let source = r#"
+    let source = r"
 @private program Worker(id: int, name: string) {
     let pid = run Child(id);
 }
-"#;
+";
 
     let ast = parse_ast(source, "").unwrap();
     let (args, block, is_private) = ast
@@ -141,7 +166,7 @@ fn parse_ast_builds_program_blocks_with_args() {
 
 #[test]
 fn parse_ast_builds_function_blocks_with_return_type() {
-    let source = r#"
+    let source = r"
 @private fn add(a: int, b: int) -> int {
     return a + b;
 }
@@ -149,7 +174,7 @@ fn parse_ast_builds_function_blocks_with_return_type() {
 fn nop() -> void {
     return;
 }
-"#;
+";
 
     let ast = parse_ast(source, "").unwrap();
 
@@ -306,7 +331,7 @@ main {
 
 #[test]
 fn parse_ast_accepts_send_and_channel_statements() {
-    let source = r#"
+    let source = r"
 program Worker() {
     send out(1, true);
     send out.a.*(42);
@@ -319,7 +344,7 @@ main {
     channel a.out.a.a (int)> self.in;
     channel self.out.a (int)> a.in.local;
 }
-"#;
+";
 
     let ast = parse_ast(source, "").unwrap();
     let (_, program_block, _) = ast
@@ -359,12 +384,12 @@ main {
 
 #[test]
 fn parse_ast_accepts_first_and_seq_as_identifiers() {
-    let source = r#"
+    let source = r"
 main {
     let first = p.at(0);
     let seq = p.at(1);
 }
-"#;
+";
 
     let ast = parse_ast(source, "").unwrap();
     let (_, main_block, _) = ast
@@ -384,7 +409,7 @@ main {
 
 #[test]
 fn parse_ast_ignores_multiline_comments() {
-    let source = r#"
+    let source = r"
 /* top level comment
    with fake syntax: await first { receive in(x) => run A(); }
 */
@@ -396,7 +421,7 @@ main {
     */
     print(x);
 }
-"#;
+";
 
     let ast = parse_ast(source, "").unwrap();
     let (_, main_block, _) = ast
@@ -417,7 +442,7 @@ main {
 
 #[test]
 fn parse_ast_accepts_always_blocks() {
-    let source = r#"
+    let source = r"
 shared {
     let Xs = 1..4;
     let Flag = true;
@@ -430,7 +455,7 @@ always {
 
 main {
 }
-"#;
+";
 
     let ast = parse_ast(source, "").unwrap();
     let always = ast
@@ -443,7 +468,7 @@ main {
 
 #[test]
 fn parse_ast_accepts_check_blocks() {
-    let source = r#"
+    let source = r"
 shared {
     let Request = false;
     let Granted = false;
@@ -456,7 +481,7 @@ check {
 
 main {
 }
-"#;
+";
 
     let ast = parse_ast(source, "").unwrap();
 
@@ -601,11 +626,11 @@ fn expression_parser_accepts_ranges_inside_tuples() {
 
 #[test]
 fn datatype_errors_are_human_readable() {
-    let source = r#"
+    let source = r"
 shared {
     let a:;
 }
-"#;
+";
 
     let err = parse_ast(source, "").unwrap_err();
 

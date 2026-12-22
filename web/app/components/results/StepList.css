@@ -1,0 +1,125 @@
+.step-list {
+	flex: 1 1 0%;
+	min-height: 0;
+	overflow-y: auto;
+	padding: 4px 0 12px;
+}
+
+.step-list-option {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 6px 14px;
+	font-size: 12px;
+	color: var(--app-text-soft);
+	cursor: pointer;
+}
+
+.step-row {
+	display: grid;
+	grid-template-columns: 34px minmax(80px, 170px) 1fr;
+	gap: 10px;
+	width: 100%;
+	padding: 3px 14px;
+	border: none;
+	border-left: 3px solid transparent;
+	background: none;
+	font: inherit;
+	font-size: 12.5px;
+	line-height: 1.5;
+	color: var(--app-text);
+	text-align: left;
+	cursor: pointer;
+}
+
+.step-row:hover {
+	background: var(--app-surface-hover);
+}
+
+.step-row.current-step {
+	border-left-color: var(--ifm-color-primary);
+	background: color-mix(in srgb, var(--ifm-color-primary) 14%, transparent);
+}
+
+/* What did not happen yet at the current step. */
+.step-row.future-step,
+.console-output .future-step {
+	opacity: 0.45;
+}
+
+.step-number,
+.step-line {
+	color: var(--app-text-soft);
+	font-variant-numeric: tabular-nums;
+}
+
+.step-number {
+	text-align: right;
+}
+
+.step-actor {
+	color: var(--ifm-color-primary);
+	font-weight: 600;
+	overflow-wrap: anywhere;
+}
+
+.step-code {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+}
+
+.step-code code {
+	font-family: var(--app-font-mono);
+	font-size: 12px;
+	overflow-wrap: anywhere;
+}
+
+.console-output {
+	flex: 1 1 0%;
+	min-height: 0;
+	overflow: auto;
+	padding: 10px 0;
+	font-family: var(--app-font-mono);
+	font-size: 12.5px;
+	line-height: 1.55;
+	color: var(--app-text);
+}
+
+.console-line {
+	display: flex;
+	gap: 10px;
+	padding: 0 14px;
+	border-left: 3px solid transparent;
+}
+
+.console-line pre {
+	margin: 0;
+	padding: 0;
+	font: inherit;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+.console-line.current-step {
+	border-left-color: var(--ifm-color-primary);
+	background: color-mix(in srgb, var(--ifm-color-primary) 14%, transparent);
+}
+
+.console-step {
+	flex: 0 0 34px;
+	padding: 0;
+	border: none;
+	background: none;
+	font: inherit;
+	font-size: 11px;
+	text-align: right;
+	color: var(--app-text-soft);
+	font-variant-numeric: tabular-nums;
+	cursor: pointer;
+}
+
+.console-step:hover {
+	color: var(--app-text);
+	text-decoration: underline;
+}

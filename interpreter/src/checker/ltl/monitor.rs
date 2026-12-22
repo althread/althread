@@ -412,7 +412,8 @@ impl MonitoringState {
                 monitors_per_formula: vec![Vec::new()],
             }]),
             1 => {
-                let next = monitors[0].get_possible_successors_cached(vm_id, vm, automaton, cache)?;
+                let next =
+                    monitors[0].get_possible_successors_cached(vm_id, vm, automaton, cache)?;
                 Ok(next
                     .into_iter()
                     .map(|m| MonitoringState {
@@ -423,7 +424,8 @@ impl MonitoringState {
             _ => {
                 let mut choices = Vec::with_capacity(monitors.len());
                 for monitor in monitors {
-                    choices.push(monitor.get_possible_successors_cached(vm_id, vm, automaton, cache)?);
+                    choices
+                        .push(monitor.get_possible_successors_cached(vm_id, vm, automaton, cache)?);
                 }
                 let product = cartesian_product(&choices);
                 Ok(product

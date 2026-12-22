@@ -12,7 +12,7 @@ thread_local! {
     static SOURCE_MAP: RefCell<HashMap<String, SourceFileContext>> = RefCell::new(HashMap::new());
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq, Hash, Default)]
 pub struct SourceSpan {
     pub start: usize,
     pub end: usize,
@@ -20,16 +20,6 @@ pub struct SourceSpan {
 }
 
 pub use SourceSpan as Pos;
-
-impl Default for SourceSpan {
-    fn default() -> Self {
-        Self {
-            start: 0,
-            end: 0,
-            file_path: "".to_string(),
-        }
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ResolvedPos {
@@ -107,11 +97,11 @@ impl SourceSpan {
     }
 
     pub fn line(&self) -> usize {
-        self.resolve().map(|resolved| resolved.line).unwrap_or(0)
+        self.resolve().map_or(0, |resolved| resolved.line)
     }
 
     pub fn column(&self) -> usize {
-        self.resolve().map(|resolved| resolved.col).unwrap_or(0)
+        self.resolve().map_or(0, |resolved| resolved.col)
     }
 }
 
@@ -146,6 +136,7 @@ pub enum ErrorType {
     TypeError,
     VariableError,
     RuntimeError,
+    Deadlock,
     DivisionByZero,
     ArithmeticError,
     ProcessError,
@@ -179,6 +170,7 @@ impl fmt::Display for ErrorType {
             ErrorType::TypeError => write!(f, "Type Error"),
             ErrorType::VariableError => write!(f, "Variable Error"),
             ErrorType::RuntimeError => write!(f, "Runtime Error"),
+            ErrorType::Deadlock => write!(f, "Deadlock"),
             ErrorType::DivisionByZero => write!(f, "Division by zero"),
             ErrorType::ArithmeticError => write!(f, "Arithmetic Error"),
             ErrorType::ProcessError => write!(f, "Process Error"),
@@ -234,17 +226,17 @@ impl AlthreadError {
                 Some(pos) => {
                     let line = pos.line();
                     let col = pos.column();
-                    if !pos.file_path.is_empty() {
-                        eprintln!("Error in {} at {}:{}", pos.file_path, line, col);
-                    } else {
+                    if pos.file_path.is_empty() {
                         eprintln!("Error at {}:{}", line, col);
+                    } else {
+                        eprintln!("Error in {} at {}:{}", pos.file_path, line, col);
                     }
                     self.print_err_line(input_map);
                 }
                 None => {
                     eprintln!("Runtime Error:");
                 }
-            };
+            }
             eprintln!("{}: {}", self.error_type, self.message);
         }
 
@@ -254,10 +246,10 @@ impl AlthreadError {
             for pos in self.stack.iter().rev() {
                 let line = pos.line();
                 let col = pos.column();
-                if !pos.file_path.is_empty() {
-                    eprintln!("  at {}:{}:{}", pos.file_path, line, col);
-                } else {
+                if pos.file_path.is_empty() {
                     eprintln!("  at {}:{}", line, col);
+                } else {
+                    eprintln!("  at {}:{}:{}", pos.file_path, line, col);
                 }
             }
         }

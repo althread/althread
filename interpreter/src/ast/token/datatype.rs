@@ -24,10 +24,10 @@ impl DataType {
             DataType::Boolean => Literal::Bool(false),
             DataType::Integer => Literal::Int(0),
             DataType::Float => Literal::Float(OrderedFloat(0.0)),
-            DataType::String => Literal::String("".to_string()),
+            DataType::String => Literal::String(String::new()),
             DataType::Process(_) => Literal::Null,
-            DataType::Tuple(v) => Literal::Tuple(v.iter().map(|d| d.default()).collect()),
-            DataType::List(t) => Literal::List(t.as_ref().clone(), vec![]),
+            DataType::Tuple(v) => Literal::Tuple(v.iter().map(DataType::default).collect()),
+            DataType::List(t) => Literal::list(t.as_ref().clone(), vec![]),
         }
     }
 
@@ -41,42 +41,14 @@ impl DataType {
         }
     } */
 
-    pub fn to_string(&self) -> String {
-        match self {
-            DataType::Void => "void".to_string(),
-            DataType::Boolean => "bool".to_string(),
-            DataType::Integer => "int".to_string(),
-            DataType::Float => "float".to_string(),
-            DataType::String => "string".to_string(),
-            DataType::Process(n) => format!("proc({})", n),
-            DataType::Tuple(t) => format!(
-                "({})",
-                t.iter()
-                    .map(|d| d.to_string())
-                    .collect::<Vec<String>>()
-                    .join(", ")
-            ),
-            DataType::List(t) => format!("list({})", t.to_string()),
-        }
-    }
-
     pub fn is_a_number(&self) -> bool {
-        match self {
-            Self::Integer | Self::Float => true,
-            _ => false,
-        }
+        matches!(self, Self::Integer | Self::Float)
     }
     pub fn is_integer(&self) -> bool {
-        match self {
-            Self::Integer => true,
-            _ => false,
-        }
+        matches!(self, Self::Integer)
     }
     pub fn is_boolean(&self) -> bool {
-        match self {
-            Self::Boolean => true,
-            _ => false,
-        }
+        matches!(self, Self::Boolean)
     }
     pub fn is_process_of(&self, name: &str) -> bool {
         match self {
@@ -103,6 +75,18 @@ impl DataType {
 
 impl fmt::Display for DataType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.to_string())
+        match self {
+            DataType::Void => write!(f, "void"),
+            DataType::Boolean => write!(f, "bool"),
+            DataType::Integer => write!(f, "int"),
+            DataType::Float => write!(f, "float"),
+            DataType::String => write!(f, "string"),
+            DataType::Process(name) => write!(f, "proc({})", name),
+            DataType::Tuple(types) => {
+                let types: Vec<String> = types.iter().map(ToString::to_string).collect();
+                write!(f, "({})", types.join(", "))
+            }
+            DataType::List(element_type) => write!(f, "list({})", element_type),
+        }
     }
 }

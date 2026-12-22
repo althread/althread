@@ -10,9 +10,9 @@ pub(crate) struct FxHasher {
 }
 
 #[cfg(target_pointer_width = "64")]
-const K: usize = 0x517cc1b727220a95;
+const K: usize = 0x517c_c1b7_2722_0a95;
 #[cfg(target_pointer_width = "32")]
-const K: usize = 0x9e3779b9;
+const K: usize = 0x9e37_79b9;
 
 impl FxHasher {
     #[inline]
