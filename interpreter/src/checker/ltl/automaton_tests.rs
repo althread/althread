@@ -388,7 +388,7 @@ mod tests {
         let automaton = BuchiAutomaton::new(formula);
 
         assert!(!automaton.states.is_empty());
-        assert!(!automaton.initial_states.is_empty());
+        assert_ne!(automaton.initial_states, [] as [usize; 0]);
 
         println!("Automaton for ◇□true:");
         println!("  States: {}", automaton.states.len());

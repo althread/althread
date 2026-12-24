@@ -333,14 +333,14 @@ pub(super) fn check_formula<'a>(
         let current_monitors = product.nodes[cursor].state.monitors.clone();
         let vm_node = &vm_graph.nodes[current_vm_id];
         let stutter = vm_node.expanded && vm_node.successors.is_empty();
-        let edge_count = if stutter { 1 } else { vm_node.successors.len() };
+        let edges = vm_node
+            .successors
+            .iter()
+            .enumerate()
+            .map(|(pos, edge)| (edge.to, Some(pos)))
+            .chain(stutter.then_some((current_vm_id, None)));
 
-        for pos in 0..edge_count {
-            let (next_vm_id, vm_edge) = if stutter {
-                (current_vm_id, None)
-            } else {
-                (vm_node.successors[pos].to, Some(pos))
-            };
+        for (next_vm_id, vm_edge) in edges {
             let next_vm = vm_graph.vm(next_vm_id);
             let current_vm = vm_graph.vm(current_vm_id);
 

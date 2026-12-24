@@ -12,8 +12,7 @@ on:
   workflow_dispatch:  # Allow manual runs
 
 jobs:
-  # No other job needs this one: a new version of Clippy can have new lints, and
-  # that must not prevent a deployment.
+  # No other job needs this one: a lint must not prevent a deployment.
   lint-rust:
     name: Lint Rust Code
     runs-on: ubuntu-latest
@@ -23,9 +22,7 @@ jobs:
         uses: actions/checkout@v6
 
       - name: Install Rust Toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
+        run: rustup toolchain install # the version of rust-toolchain.toml
 
       - name: Check Formatting
         run: cargo fmt --all --check
@@ -42,7 +39,7 @@ jobs:
         uses: actions/checkout@v6
 
       - name: Install Rust Toolchain
-        uses: dtolnay/rust-toolchain@stable
+        run: rustup toolchain install # the version of rust-toolchain.toml
 
       - name: Test Rust Project
         run: |

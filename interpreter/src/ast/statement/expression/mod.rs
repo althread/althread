@@ -1192,11 +1192,11 @@ impl LocalExpressionNode {
             }
             LocalExpressionNode::FnCall(node) => Err(format!(
                 "Cannot evaluate function call in this context: {:?}",
-                &node.value.fn_name
+                node.value.fn_name
             )),
             LocalExpressionNode::RunCall(node) => Err(format!(
                 "Cannot evaluate run call in this context: {:?}",
-                &node.value.identifier
+                node.value.identifier
             )),
             LocalExpressionNode::Reaches(_) => {
                 Err("'reaches' is only supported in always/check blocks".to_string())
@@ -1356,15 +1356,15 @@ impl LocalExpressionNode {
                 if node.value.fn_name.value.parts.len() == 1 {
                     return Err(format!(
                         "Cannot evaluate function call in this context: {:?}",
-                        &node.value.fn_name
+                        node.value.fn_name
                     ));
                 }
 
                 let receiver_name = node.value.receiver_name().ok_or_else(|| {
-                    format!("Receiver not found in call {:?}", &node.value.fn_name)
+                    format!("Receiver not found in call {:?}", node.value.fn_name)
                 })?;
                 let method_name = node.value.method_name().ok_or_else(|| {
-                    format!("Method name not found in call {:?}", &node.value.fn_name)
+                    format!("Method name not found in call {:?}", node.value.fn_name)
                 })?;
                 let mut receiver =
                     LocalExpressionNode::resolve_literal_in_scope(&receiver_name, mem, scope, vm)?;
@@ -1384,7 +1384,7 @@ impl LocalExpressionNode {
             }
             LocalExpressionNode::RunCall(node) => Err(format!(
                 "Cannot evaluate run call in this context: {:?}",
-                &node.value.identifier
+                node.value.identifier
             )),
             LocalExpressionNode::Reaches(node) => {
                 let lit = mem

@@ -141,7 +141,7 @@ mod usage_examples {
         // 2. Build Büchi automaton
         let automaton = BuchiAutomaton::new(formula);
         assert!(!automaton.states.is_empty());
-        assert!(!automaton.initial_states.is_empty());
+        assert_ne!(automaton.initial_states, [] as [usize; 0]);
 
         // 3. Initialize monitoring state
         let mut monitoring_state = MonitoringState::new(1); // 1 formula

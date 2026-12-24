@@ -2133,7 +2133,7 @@ fn format_expected_patterns(expected: &[&RichPattern<'_, Token>]) -> String {
 
 fn format_pattern(pattern: &RichPattern<'_, Token>) -> String {
     match pattern {
-        RichPattern::Token(token) => format!("'{}'", &**token),
+        RichPattern::Token(token) => format!("'{}'", **token),
         RichPattern::Label(label) => label.to_string(),
         RichPattern::Identifier(identifier) => format!("'{identifier}'"),
         RichPattern::Any => "any token".to_string(),

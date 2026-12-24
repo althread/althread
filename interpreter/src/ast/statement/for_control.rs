@@ -169,7 +169,7 @@ impl InstructionBuilder for Node<ForControl> {
 
         let unstack_len = state.unstack_current_depth();
 
-        assert!(unstack_len == 3);
+        assert_eq!(unstack_len, 3);
 
         // unstack the list, iterator variable and index
         builder.instructions.push(Instruction {
@@ -177,7 +177,7 @@ impl InstructionBuilder for Node<ForControl> {
             control: InstructionType::Unstack { unstack_len },
         });
 
-        assert!(stack_len == state.program_stack.len());
+        assert_eq!(stack_len, state.program_stack.len());
 
         if builder.contains_jump() {
             for idx in builder.break_indexes.get("").unwrap_or(&Vec::new()) {

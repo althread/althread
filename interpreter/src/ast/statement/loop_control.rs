@@ -28,7 +28,7 @@ impl InstructionBuilder for Node<LoopControl> {
             control: InstructionType::Jump(-(builder.instructions.len() as i64)),
         });
 
-        assert!(stack_len == state.program_stack.len());
+        assert_eq!(stack_len, state.program_stack.len());
 
         if builder.contains_jump() {
             for idx in builder.break_indexes.get("").unwrap_or(&Vec::new()) {

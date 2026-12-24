@@ -7,13 +7,11 @@ edition = "2021"
 workspace = true
 
 [dependencies]
-lazy_static = { workspace = true }
 chumsky = { workspace = true }
 ariadne = { workspace = true }
 fastrand = { workspace = true }
 serde = { workspace = true }
 ordered-float = { workspace = true }
-env_logger = { workspace = true }
 log = { workspace = true }
 toml = {workspace = true }
 

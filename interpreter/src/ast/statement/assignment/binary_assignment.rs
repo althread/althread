@@ -144,12 +144,12 @@ impl AstDisplay for BinaryAssignment {
             .map(|p| p.value.value.as_str())
             .collect::<Vec<_>>()
             .join(".");
-        writeln!(f, "{}ident: {}", &prefix, full_name)?;
+        writeln!(f, "{}ident: {}", prefix, full_name)?;
 
-        writeln!(f, "{}op: {}", &prefix, self.operator)?;
+        writeln!(f, "{}op: {}", prefix, self.operator)?;
 
         let prefix = prefix.switch();
-        writeln!(f, "{}value:", &prefix)?;
+        writeln!(f, "{}value:", prefix)?;
         let prefix = prefix.add_leaf();
         self.value.ast_fmt(f, &prefix)?;
         Ok(())

@@ -38,7 +38,7 @@ impl Ast {
     }
 
     fn ast_empty(&self) -> bool {
-        if self.process_blocks.is_empty()
+        self.process_blocks.is_empty()
             && self
                 .global_block
                 .as_ref()
@@ -46,10 +46,6 @@ impl Ast {
             && self.function_blocks.is_empty()
             && self.import_block.is_none()
             && self.condition_blocks.is_empty()
-        {
-            return true;
-        }
-        false
     }
 
     pub fn build_qualified_name(&self, name: &str, module_prefix: &str) -> String {
@@ -548,7 +544,7 @@ impl Ast {
         );
 
         state.unstack_current_depth();
-        assert!(state.current_stack_depth == 0);
+        assert_eq!(state.current_stack_depth, 0);
 
         // functions baby ??
         // allow cross-function calls, recursive calls
@@ -639,7 +635,7 @@ impl Ast {
             if module_prefix.is_empty() {
                 let code = self.compile_program("main", &mut state, module_prefix)?;
                 state.programs_code_mut().insert("main".to_string(), code);
-                assert!(state.current_stack_depth == 0);
+                assert_eq!(state.current_stack_depth, 0);
             }
         }
 
@@ -650,7 +646,7 @@ impl Ast {
 
             let code = self.compile_program(name, &mut state, module_prefix)?;
             state.programs_code_mut().insert(name.clone(), code);
-            assert!(state.current_stack_depth == 0);
+            assert_eq!(state.current_stack_depth, 0);
         }
 
         // check if all the channels used have been declared

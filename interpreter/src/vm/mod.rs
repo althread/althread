@@ -783,7 +783,7 @@ main {
             .unwrap();
 
         assert!(actions.wait);
-        assert!(actions.actions.is_empty());
+        assert_eq!(actions.actions, [] as [GlobalAction; 0]);
         assert!(executed_instructions
             .iter()
             .any(|inst| { inst.control == InstructionType::ChannelPeek("fromA".to_string()) }));

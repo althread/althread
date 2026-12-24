@@ -56,7 +56,7 @@ impl AstDisplay for FnReturn {
 
         if let Some(ref value_node) = self.value {
             let prefix_val = prefix.switch();
-            writeln!(f, "{}value:", &prefix_val)?;
+            writeln!(f, "{}value:", prefix_val)?;
             value_node.ast_fmt(f, &prefix_val.add_leaf())?;
         } else {
             writeln!(f, "{}(no value)", prefix.switch())?;

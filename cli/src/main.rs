@@ -69,7 +69,7 @@ pub fn compile_command(cli_args: &CompileCommand) {
 
     let ast = parse_with_options(&source, &path.to_string_lossy(), &input_map);
 
-    println!("{}", &ast);
+    println!("{}", ast);
 
     let compiled_project = ast
         .compile(&path, StandardFileSystem, &mut input_map)
@@ -104,8 +104,7 @@ pub fn check_command(cli_args: &CheckCommand) {
         let line = property
             .pos
             .as_ref()
-            .map(|pos| format!(" (line {})", pos.line()))
-            .unwrap_or_default();
+            .map_or_else(String::new, |pos| format!(" (line {})", pos.line()));
         format!("{block}{}{line}", property.text())
     }
     let (source, path) = match cli_args.common.input.clone() {

@@ -87,6 +87,9 @@ bash test-examples.sh    # the verdict of every program of examples/
 cargo bench              # the speed of the model checker
 ```
 
+The version of Rust is set in `rust-toolchain.toml`, for the CI too, and `rustup`
+installs it automatically.
+
 See [`web/README.md`](web/README.md) for the online editor.
 
 ## Full Documentation
